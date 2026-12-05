@@ -1,0 +1,55 @@
+[project]
+name = "device-agent"
+version = "0.1.0"
+description = "Firmware del dispositivo (Pi Zero 2W) — modo consola/simulador por default (DISPLAY_DRIVER=console), driver real ILI9341 disponible (DISPLAY_DRIVER=ili9341)"
+requires-python = ">=3.12"
+dependencies = [
+    "gmqtt>=0.6.14",
+    "structlog>=24.4",
+    "cryptography>=43.0",
+    # [http2]: Cloudflare delante de la API tiene una regla custom que
+    # bloquea pedidos que llegan por HTTP/1.1 (encontrado real: una Pi
+    # nueva enrolándose recibía 403 siempre, mientras que un curl de
+    # prueba —que negocia HTTP/2 solo— pasaba sin problema). httpx habla
+    # HTTP/1.1 por default; el extra "http2" trae el paquete h2 que
+    # necesita para poder negociar HTTP/2 vía ALPN.
+    "httpx[http2]>=0.27",
+    "python-dotenv>=1.0",
+    "qrcode[pil]>=7.4",
+    "pillow>=10.0",
+    # Estas dos solo hacen algo en hardware Pi real (SPI real) — en el
+    # simulador/dev server `import board` falla y display.py cae solo a
+    # consola (ver display.py). Se instalan igual porque son puro Python,
+    # sin dependencias nativas raras.
+    "adafruit-circuitpython-rgb-display>=3.14",
+    "adafruit-blinka>=8.0",
+    # Idem — gpiozero solo hace algo en hardware Pi real (ver actuators.py).
+    "gpiozero>=2.0",
+    # El backend real de GPIO — sin esto, tanto Blinka (board/digitalio,
+    # para la pantalla) como gpiozero (para relé/pulsos) fallan con
+    # "platform library 'RPi' was not found" al intentar tocar hardware de
+    # verdad (encontrado en la Pi real). Marcado solo para ARM: en x86_64
+    # (VPS/dev server) no compila ni hace falta — ahí se sigue cayendo al
+    # fallback de consola como siempre.
+    "rpi-gpio>=0.7.1; platform_machine=='aarch64' or platform_machine=='armv7l'",
+    # gpiozero prueba este backend PRIMERO (antes que rpi-gpio) y cae a
+    # rpi-gpio con un warning si falta — encontrado real: con rpi-gpio
+    # solo, la escritura de "apagado" en el relé no se sostenía de forma
+    # confiable (ver el fix de active_high en actuators.py). Con lgpio
+    # instalado el warning de fallback desaparece. Mismo marcador de
+    # plataforma que rpi-gpio, mismo motivo.
+    "lgpio>=0.2; platform_machine=='aarch64' or platform_machine=='armv7l'",
+    # Portal cautivo de setup de wifi (app/wifi_portal/) — corre como
+    # proceso/servicio aparte de main.py, no dentro del loop asyncio del
+    # firmware. Mismas versiones que api-core, no hay razón para divergir.
+    "fastapi>=0.115",
+    "uvicorn[standard]>=0.32",
+    "python-multipart>=0.0.12",
+]
+
+[dependency-groups]
+dev = ["ruff>=0.7"]
+
+[tool.ruff]
+line-length = 100
+target-version = "py312"
