@@ -19,6 +19,10 @@ dependencies = [
     "gpiozero>=2.0",
     # Backend GPIO validado en la Pi (relé y botones). Solo en ARM.
     "lgpio>=0.2; platform_machine=='aarch64' or platform_machine=='armv7l'",
+    # Módulo `RPi.GPIO` sobre lgpio (sin compilar): Blinka lo importa para
+    # la pantalla (`import board`); sin esto la pantalla queda en blanco con
+    # "platform library 'RPi' was not found" (encontrado en la Pi real).
+    "rpi-lgpio>=0.6; platform_machine=='aarch64' or platform_machine=='armv7l'",
 ]
 
 [project.optional-dependencies]
