@@ -23,7 +23,7 @@ que esta vista nunca promete un "Conectado ✓" (no hay forma de garantizar
 que esa página llegue), solo confirma que el intento arrancó. La
 confirmación real de si quedó conectado vive en la pantalla física del
 dispositivo (display.show_error si falla; si funciona, wifi-portal
-termina solo y arranca device-agent, que muestra su propia pantalla)."""
+termina solo y arranca spinpay-agent, que muestra su propia pantalla)."""
 
 import asyncio
 
@@ -35,7 +35,16 @@ from app.wifi_portal import nm
 
 logger = structlog.get_logger()
 
-app = FastAPI(title="Configurar WiFi — QR Pagos")
+app = FastAPI(title="Configurar WiFi — SpinPay")
+app.state.ultimo_uso = 0.0  # monotonic del último request (ver __main__)
+
+
+@app.middleware("http")
+async def _marcar_uso(request: Request, call_next):
+    import time
+
+    app.state.ultimo_uso = time.monotonic()
+    return await call_next(request)
 
 _STYLE = """
   body { margin:0; min-height:100vh; display:flex; align-items:center; justify-content:center;
@@ -69,7 +78,7 @@ def _page(networks: list[str], error: str | None = None) -> str:
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Configurar WiFi</title><style>{_STYLE}</style></head>
 <body><div class="card">
-  <div class="brand"><div class="logo"></div><b>QR Pagos</b></div>
+  <div class="brand"><div class="logo"></div><b>SpinPay</b></div>
   <h1>Conectar el dispositivo</h1>
   <p class="sub">Elegí la red WiFi del local (o escribí el nombre) e ingresá la contraseña.</p>
   {error_html}
@@ -93,7 +102,7 @@ _CONNECTING_HTML = f"""<!doctype html>
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Configurar WiFi</title><style>{_STYLE}</style></head>
 <body><div class="card ok">
-  <div class="brand"><div class="logo"></div><b>QR Pagos</b></div>
+  <div class="brand"><div class="logo"></div><b>SpinPay</b></div>
   <h1>Conectando…</h1>
   <p class="sub">El dispositivo está probando la red. Esta página puede quedarse así, fallar o
   cerrarse sola — es esperable, el equipo corta su propia red de configuración apenas arranca a
@@ -118,6 +127,7 @@ async def connect(request: Request, ssid: str = Form(...), password: str = Form(
         ok, detail = await asyncio.to_thread(nm.connect, ssid, password)
         if ok:
             logger.info("conexion_real_exitosa", ssid=ssid)
+            request.app.state.configurado = True
             server = getattr(request.app.state, "server", None)
             if server is not None:
                 server.should_exit = True

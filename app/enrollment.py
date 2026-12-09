@@ -1,13 +1,16 @@
-"""Enrolamiento con certificado X.509 (§6 del doc). Corre una vez, antes de
-que el dispositivo tenga cualquier identidad: genera su propio par de claves
-(la privada nunca sale de acá), pide un CSR firmado a la plataforma, muestra
-el código de emparejamiento en pantalla y hace poll hasta que un admin lo
-vincula a una empresa, momento en el que recibe el certificado firmado."""
+"""Enrolamiento con certificado X.509, UNA sola vez por Raspberry Pi:
+genera su propio par de claves (la privada nunca sale de acá), pide un CSR
+firmado a la plataforma, muestra el código de emparejamiento en pantalla y
+hace poll hasta que un admin lo vincula desde el panel.
+
+La Pi es un Device (canal 1). Si el admin le agrega una segunda máquina con
+el "+" del panel, esa llega por MQTT (comando "config") como canal 2 — sin
+otro código. `identity.json` guarda la lista de máquinas por canal."""
 
 import asyncio
 import json
 import uuid
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 
 import httpx
@@ -17,7 +20,7 @@ from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import rsa
 from cryptography.x509.oid import NameOID
 
-from app.display import show_pairing_code
+from app import display
 
 logger = structlog.get_logger()
 
@@ -27,7 +30,12 @@ POLL_INTERVAL_SEG = 3
 @dataclass
 class Identity:
     empresa_id: str
-    device_id: str
+    device_id: str  # el device de la Pi (canal 1): su certificado y su topic MQTT
+    maquinas: list[dict] = field(default_factory=list)  # [{canal, device_id, tipo, codigo, nombre}]
+
+    def __post_init__(self) -> None:
+        if not self.maquinas:
+            self.maquinas = [{"canal": 1, "device_id": self.device_id, "tipo": "lavadora"}]
 
 
 class EnrollmentExpirado(Exception):
@@ -51,7 +59,15 @@ def load_identity(data_dir: str) -> Identity | None:
     if not (paths["identity"].exists() and paths["cert"].exists() and paths["key"].exists()):
         return None
     data = json.loads(paths["identity"].read_text())
-    return Identity(empresa_id=data["empresa_id"], device_id=data["device_id"])
+    return Identity(
+        empresa_id=data["empresa_id"],
+        device_id=data["device_id"],
+        maquinas=data.get("maquinas") or [],
+    )
+
+
+def save_maquinas(data_dir: str, identity: Identity) -> None:
+    _paths(data_dir)["identity"].write_text(json.dumps(identity.__dict__))
 
 
 def tls_material(data_dir: str) -> tuple[Path, Path, Path] | None:
@@ -100,9 +116,7 @@ def _save_identity(
     paths["key"].chmod(0o600)
     paths["cert"].write_text(cert_pem)
     paths["ca_cert"].write_text(ca_cert_pem)
-    paths["identity"].write_text(
-        json.dumps({"empresa_id": identity.empresa_id, "device_id": identity.device_id})
-    )
+    paths["identity"].write_text(json.dumps(identity.__dict__))
 
 
 async def enroll(api_base_url: str, data_dir: str) -> Identity:
@@ -124,21 +138,15 @@ async def enroll(api_base_url: str, data_dir: str) -> Identity:
     # HTTP/1.1 por default, curl negocia HTTP/2 solo. El User-Agent propio
     # no era la causa (no hace daño dejarlo, por las dudas de otras reglas
     # anti-bot más genéricas), pero el fix real es este.
-    headers = {"User-Agent": "qr-pagos-device-agent/0.1"}
-    async with httpx.AsyncClient(
-        base_url=api_base_url, timeout=10, headers=headers, http2=True
-    ) as client:
-        resp = await client.post(
-            "/api/v1/enrollments", json={"device_serial": serial, "csr_pem": csr_pem}
-        )
+    headers = {"User-Agent": "spinpay-agent/2.0"}
+    async with httpx.AsyncClient(base_url=api_base_url, timeout=10, headers=headers, http2=True) as client:
+        resp = await client.post("/api/v1/enrollments", json={"device_serial": serial, "csr_pem": csr_pem})
         resp.raise_for_status()
         created = resp.json()
         enrollment_id = created["id"]
 
-        show_pairing_code(created["codigo"])
-        logger.info(
-            "esperando_vinculacion", codigo=created["codigo"], expira_at=created["expira_at"]
-        )
+        display.show_pairing_code(created["codigo"])
+        logger.info("esperando_vinculacion", codigo=created["codigo"], expira_at=created["expira_at"])
 
         while True:
             await asyncio.sleep(POLL_INTERVAL_SEG)
@@ -155,7 +163,20 @@ async def enroll(api_base_url: str, data_dir: str) -> Identity:
             estado = data["estado"]
 
             if estado == "emitido":
-                identity = Identity(empresa_id=data["empresa_id"], device_id=data["device_id"])
+                identity = Identity(
+                    empresa_id=data["empresa_id"],
+                    device_id=data["device_id"],
+                    maquinas=data.get("maquinas")
+                    or [
+                        {
+                            "canal": 1,
+                            "device_id": data["device_id"],
+                            "tipo": data.get("tipo") or "lavadora",
+                            "codigo": data.get("codigo"),
+                            "nombre": data.get("nombre"),
+                        }
+                    ],
+                )
                 _save_identity(
                     data_dir,
                     key=key,
@@ -184,3 +205,8 @@ async def enroll_with_retry(api_base_url: str, data_dir: str) -> Identity:
             return await enroll(api_base_url, data_dir)
         except EnrollmentExpirado:
             logger.warning("codigo_expirado_reintentando")
+        except httpx.HTTPError:
+            # Sin red todavía (boot recién encendido) o API caída: esperar
+            # y reintentar, sin tumbar el proceso.
+            logger.warning("enrolamiento_sin_red_reintentando", exc_info=True)
+            await asyncio.sleep(10)

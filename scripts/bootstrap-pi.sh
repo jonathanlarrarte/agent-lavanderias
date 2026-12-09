@@ -1,158 +1,154 @@
 #!/usr/bin/env bash
-# Instalador para la Pi real (no para el VPS — eso es docker-compose.yml).
-# Deja todo listo para arrancar solo, sin tener que acordarse de env vars
-# cada vez: instala uv+Python 3.12, habilita SPI, escribe device-agent/.env
-# con los valores fijos de este deployment (VPS + modo hardware), y
-# opcionalmente instala un servicio systemd que lo levanta en cada boot.
+# Instalador del agente SpinPay en la Raspberry Pi (Zero 2W, Raspberry Pi OS
+# Bookworm/Trixie). Se corre desde la carpeta del repo clonado:
 #
-# Uso:
-#   git clone https://github.com/jonathanlarrarte/redemption-QR.git
-#   cd redemption-QR/device-agent
-#   ./scripts/bootstrap-pi.sh
-
+#   sudo ./scripts/bootstrap-pi.sh [--aligerar] [--sin-portal]
+#
+#   (La segunda máquina se agrega desde el panel con el "+" del dispositivo.)
+#   --sin-portal no instala el portal de WiFi. Por defecto se instala: si al
+#                arrancar no hay una red WiFi conocida, la Pi crea el hotspot
+#                SpinPay-Setup-XXXX para configurarla (solo corre al bootear,
+#                no consume CPU después).
+#   --aligerar   desactiva servicios que no usa (bluetooth, impresoras...) y
+#                limita los logs, para dejar la CPU y la SD tranquilas.
 set -euo pipefail
-cd "$(dirname "$0")/.."   # device-agent/, sea cual sea desde dónde se llame
+cd "$(dirname "$0")/.."
+DIR="$(pwd)"
 
-# Distintos hosts a propósito: api/checkout van por Cloudflare (proxeados,
-# TLS público normal), pero mqtt es DNS-only (sin proxy) porque el mTLS del
-# broker necesita la conexión TCP directa contra el VPS — Cloudflare no
-# proxea eso en el plan gratuito. Ver README §HTTPS real.
-DEFAULT_API_HOST="playpay.unyrealsoftapp.com"
-DEFAULT_CHECKOUT_HOST="pay.unyrealsoftapp.com"
-DEFAULT_MQTT_HOST="mqtt.unyrealsoftapp.com"
+PORTAL=1; ALIGERAR=0
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    --portal) PORTAL=1; shift ;;  # compatibilidad: ya es el default
+    --sin-portal) PORTAL=0; shift ;;
+    --aligerar) ALIGERAR=1; shift ;;
+    *) echo "Opción desconocida: $1"; exit 1 ;;
+  esac
+done
+[[ $EUID -eq 0 ]] || { echo "Correr con sudo (o como root)."; exit 1; }
 
+API_HOST="spinpay-api.unyrealsoftapp.com"
+APP_HOST="spinpay.unyrealsoftapp.com"
+# MQTT va directo al servidor (DNS sin proxy de Cloudflare): el mTLS del
+# broker necesita la conexión TCP de punta a punta.
+MQTT_HOST="spinpay-mqtt.unyrealsoftapp.com"
+DATA_DIR="/var/lib/spinpay-agent"
+
+echo "==> Paquetes del sistema (git y la fuente de la pantalla)..."
+apt-get update -qq
+apt-get install -y -qq --no-install-recommends git curl fonts-dejavu-core >/dev/null
+
+echo "==> uv y Python 3.12 (aislado del Python del sistema)..."
 if ! command -v uv >/dev/null 2>&1; then
-  echo "==> Instalando uv..."
-  curl -LsSf https://astral.sh/uv/install.sh | sh
-  export PATH="$HOME/.local/bin:$PATH"
+  curl -LsSf https://astral.sh/uv/install.sh | env UV_INSTALL_DIR=/usr/local/bin sh >/dev/null
 fi
-UV_BIN="$(command -v uv)"
-echo "==> uv: $(uv --version) ($UV_BIN)"
+uv python install 3.12 >/dev/null
 
-echo "==> Instalando Python 3.12 (aislado del Python de sistema, no toca Bookworm)..."
-uv python install 3.12
-
-echo "==> Habilitando SPI si todavía no está (necesario para la pantalla)..."
-SPI_RECIEN_HABILITADO=0
-if ! grep -q "^dtparam=spi=on" /boot/firmware/config.txt 2>/dev/null; then
-  echo "dtparam=spi=on" | sudo tee -a /boot/firmware/config.txt >/dev/null
-  SPI_RECIEN_HABILITADO=1
-  echo "    SPI habilitado — hace falta reiniciar para que tome efecto."
+echo "==> Zona horaria (la pantalla muestra a qué hora termina el ciclo)..."
+if [[ "$(timedatectl show -p Timezone --value 2>/dev/null)" =~ ^(Etc/UTC|UTC|)$ ]]; then
+  timedatectl set-timezone America/Bogota && echo "    America/Bogota"
 else
-  echo "    SPI ya estaba habilitado."
+  echo "    $(timedatectl show -p Timezone --value)"
+fi
+timedatectl set-ntp true 2>/dev/null || true
+
+echo "==> SPI para la pantalla..."
+CONFIG=/boot/firmware/config.txt; [[ -f $CONFIG ]] || CONFIG=/boot/config.txt
+REINICIAR=0
+if ! grep -q "^dtparam=spi=on" "$CONFIG"; then
+  echo "dtparam=spi=on" >> "$CONFIG"; REINICIAR=1
+  echo "    SPI habilitado (requiere reiniciar)."
+fi
+if grep -q "^dtoverlay=tft9341" "$CONFIG"; then
+  echo "    AVISO: $CONFIG tiene dtoverlay=tft9341 (driver de kernel de la pantalla)."
+  echo "    Choca con este agente: coméntalo y reinicia."
 fi
 
-echo "==> Agregando a $USER a los grupos gpio/spi (para no necesitar sudo para correrlo)..."
-sudo usermod -aG gpio,spi "$USER" || true
+echo "==> Dependencias del agente..."
+EXTRAS=(); [[ $PORTAL -eq 1 ]] && EXTRAS=(--extra portal)
+uv sync -q --no-dev --python 3.12 "${EXTRAS[@]}"
 
-echo "==> Instalando dependencias del proyecto..."
-uv sync
-
-echo
-echo "==> Configuración del deployment (queda guardada en device-agent/.env, no se versiona)"
-read -rp "    Dominio de la API (login/HTTP) [$DEFAULT_API_HOST]: " api_host
-api_host="${api_host:-$DEFAULT_API_HOST}"
-read -rp "    Dominio de checkout-web (vidriera QR) [$DEFAULT_CHECKOUT_HOST]: " checkout_host
-checkout_host="${checkout_host:-$DEFAULT_CHECKOUT_HOST}"
-read -rp "    Dominio/IP de MQTT (mTLS, DNS-only) [$DEFAULT_MQTT_HOST]: " mqtt_host
-mqtt_host="${mqtt_host:-$DEFAULT_MQTT_HOST}"
-
-cat > .env <<EOF
+echo "==> Configuración (.env)..."
+mkdir -p "$DATA_DIR"; chmod 700 "$DATA_DIR"
+cat > .env <<ENV
 DISPLAY_DRIVER=ili9341
 ACTUATOR_DRIVER=gpio
-MQTT_HOST=$mqtt_host
-API_BASE_URL=https://$api_host
-CHECKOUT_WEB_BASE_URL=https://$checkout_host
-DEVICE_DATA_DIR=$(pwd)/data
-EOF
-echo "    Escrito device-agent/.env con MQTT_HOST=$mqtt_host API_BASE_URL=https://$api_host CHECKOUT_WEB_BASE_URL=https://$checkout_host"
+API_BASE_URL=https://$API_HOST
+APP_WEB_BASE_URL=https://$APP_HOST
+MQTT_HOST=$MQTT_HOST
+DEVICE_DATA_DIR=$DATA_DIR
+ENV
+echo "    datos en $DATA_DIR"
 
-echo
-read -rp "==> ¿Instalar como servicios systemd (arrancan solos en cada boot)? [S/n] " instalar_systemd
-if [[ "${instalar_systemd:-s}" =~ ^[sSyY] ]]; then
-  DEVICE_AGENT_DIR="$(pwd)"
-
-  # wifi-portal corre ANTES, como root (nmcli + bindear el puerto 80 lo
-  # necesitan) — si ya hay wifi conocido, termina solo en unos segundos.
-  sudo tee /etc/systemd/system/wifi-portal.service >/dev/null <<EOF
+echo "==> Servicio systemd..."
+# Se llama directo al Python del venv (no `uv run`): arranca más rápido y
+# no revisa dependencias en cada inicio.
+cat > /etc/systemd/system/spinpay-agent.service <<UNIT
 [Unit]
-Description=Portal de configuración de WiFi (hotspot si hace falta)
-After=NetworkManager.service
-Wants=NetworkManager.service
-Before=device-agent.service
-
-[Service]
-Type=oneshot
-WorkingDirectory=$DEVICE_AGENT_DIR
-ExecStart=$UV_BIN run python -m app.wifi_portal
-RemainAfterExit=no
-
-[Install]
-WantedBy=multi-user.target
-EOF
-
-  sudo tee /etc/systemd/system/device-agent.service >/dev/null <<EOF
-[Unit]
-Description=Firmware del dispositivo QR (device-agent)
-After=wifi-portal.service network-online.target
-Requires=wifi-portal.service
+Description=SpinPay - agente del dispositivo
+After=network-online.target
 Wants=network-online.target
+$( [[ $PORTAL -eq 1 ]] && echo "After=spinpay-wifi.service" )
 
 [Service]
 Type=simple
-User=$USER
-WorkingDirectory=$DEVICE_AGENT_DIR
-ExecStart=$UV_BIN run python -m app.main
-Restart=on-failure
+WorkingDirectory=$DIR
+ExecStart=$DIR/.venv/bin/python -m app.main
+Environment=PYTHONUNBUFFERED=1
+Restart=always
 RestartSec=5
+# Al detener: SIGTERM, el agente apaga los relés antes de salir.
+TimeoutStopSec=15
 
 [Install]
 WantedBy=multi-user.target
-EOF
+UNIT
+if [[ $PORTAL -eq 1 ]]; then
+  cat > /etc/systemd/system/spinpay-wifi.service <<UNIT
+[Unit]
+Description=SpinPay - portal de configuración de WiFi (solo si no hay red)
+After=NetworkManager.service
+Wants=NetworkManager.service
+Before=spinpay-agent.service
 
-  sudo systemctl daemon-reload
-  sudo systemctl enable wifi-portal.service device-agent.service
-  echo "    Servicios instalados y habilitados. Arrancarlos: sudo systemctl start wifi-portal device-agent"
-  echo "    Ver logs en vivo: sudo journalctl -u wifi-portal -u device-agent -f"
+[Service]
+Type=oneshot
+# El hotspot puede quedar esperando a que alguien configure la red: sin
+# límite de tiempo (el agente arranca cuando el portal termina).
+TimeoutStartSec=infinity
+WorkingDirectory=$DIR
+ExecStart=$DIR/.venv/bin/python -m app.wifi_portal
+
+[Install]
+WantedBy=multi-user.target
+UNIT
+  systemctl enable -q spinpay-wifi.service
+else
+  systemctl disable -q spinpay-wifi.service 2>/dev/null || true
+  rm -f /etc/systemd/system/spinpay-wifi.service
+fi
+systemctl daemon-reload
+systemctl enable -q spinpay-agent.service
+
+if [[ $ALIGERAR -eq 1 ]]; then
+  echo "==> Aligerando el sistema..."
+  for s in bluetooth.service hciuart.service ModemManager.service triggerhappy.service \
+           cups.service cups-browsed.service \
+           apt-daily.timer apt-daily-upgrade.timer man-db.timer e2scrub_all.timer; do
+    if systemctl list-unit-files "$s" >/dev/null 2>&1 && systemctl is-enabled "$s" >/dev/null 2>&1; then
+      systemctl disable --now -q "$s" 2>/dev/null && echo "    desactivado $s"
+    fi
+  done
+  # Logs en RAM-friendly: tope de 30 MB para no gastar la SD.
+  mkdir -p /etc/systemd/journald.conf.d
+  printf '[Journal]\nSystemMaxUse=30M\nRuntimeMaxUse=15M\n' > /etc/systemd/journald.conf.d/spinpay.conf
+  systemctl restart systemd-journald
 fi
 
 echo
-read -rp "==> ¿Instalar Tailscale (para poder entrar por SSH a este equipo desde cualquier red, sin abrir puertos ni IP pública)? [S/n] " instalar_tailscale
-if [[ "${instalar_tailscale:-s}" =~ ^[sSyY] ]]; then
-  if ! command -v tailscale >/dev/null 2>&1; then
-    echo "==> Instalando Tailscale..."
-    curl -fsSL https://tailscale.com/install.sh | sh
-  else
-    echo "    Tailscale ya estaba instalado ($(tailscale version | head -1))."
-  fi
-
-  default_ts_hostname="qr-pagos-$(hostname)"
-  read -rp "    Nombre para este equipo en tu tailnet [$default_ts_hostname]: " ts_hostname
-  ts_hostname="${ts_hostname:-$default_ts_hostname}"
-
-  echo "    Arrancando Tailscale — va a imprimir un link de login, abrilo una sola vez desde"
-  echo "    el celular o la notebook (con la cuenta de Tailscale que uses para administrar esto):"
-  sudo tailscale up --hostname="$ts_hostname"
-  echo "    Listo. Una vez autenticado, se accede igual que siempre (mismo usuario/clave SSH"
-  echo "    de hoy) pero por el nombre de Tailscale en vez de la IP/mDNS local:"
-  echo "      ssh $USER@$ts_hostname"
-  echo "    (anda desde cualquier dispositivo logueado en la misma cuenta de Tailscale, sin"
-  echo "    importar en qué red esté conectado este equipo ni si tiene IP pública)."
-  echo "    Opcional: 'sudo tailscale up --ssh' además habilita el SSH propio de Tailscale"
-  echo "    (autenticación por tu cuenta de Tailscale, sin depender de claves SSH)."
+if [[ $REINICIAR -eq 1 ]]; then
+  echo "Listo. Reinicia para activar SPI:  sudo reboot"
+else
+  systemctl restart spinpay-agent.service
+  echo "Listo. Agente corriendo. Ver la pantalla y los logs con:"
 fi
-
-echo
-echo "Listo. Antes de dar por bueno el arranque:"
-if [ "$SPI_RECIEN_HABILITADO" = "1" ]; then
-  echo "  1. Reiniciá para que el SPI tome efecto: sudo reboot"
-fi
-echo "  - Revisá/ajustá los pines en el README (DISPLAY_DC_PIN, DISPLAY_RST_PIN, PULSE_PIN, etc.)"
-echo "    contra el wiring real del módulo — los defaults son una convención común, todavía no"
-echo "    confirmada contra este hardware puntual."
-echo "  - Si el dispositivo no tiene wifi todavía, va a levantar un hotspot 'QR-Setup-XXXX' — ver"
-echo "    README para la contraseña y cómo terminar la configuración desde el celular."
-if [[ ! "${instalar_systemd:-s}" =~ ^[sSyY] ]]; then
-  echo "  - Para correrlo a mano: uv run python -m app.wifi_portal (una vez) y después"
-  echo "    uv run python -m app.main (ya leen device-agent/.env solos)"
-fi
+echo "  journalctl -u spinpay-agent -f"

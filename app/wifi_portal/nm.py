@@ -15,7 +15,7 @@ import structlog
 logger = structlog.get_logger()
 
 AP_INTERFACE = "wlan0"
-AP_CONNECTION_NAME = "qr-pagos-setup"
+AP_CONNECTION_NAME = "spinpay-setup"
 # Fallback si get_hotspot_ip() no puede consultar la IP real — es el default
 # histórico de NetworkManager para el método ipv4 "shared" (el que usa
 # `nmcli device wifi hotspot` por abajo), NO el 192.168.4.1 de los tutoriales
@@ -27,19 +27,20 @@ FALLBACK_AP_IP = "10.42.0.1"
 
 
 def _run(*args: str, check: bool = True) -> subprocess.CompletedProcess:
-    return subprocess.run(
-        ["nmcli", *args], capture_output=True, text=True, check=check, timeout=30
-    )
+    return subprocess.run(["nmcli", *args], capture_output=True, text=True, check=check, timeout=30)
 
 
 def is_connected() -> bool:
-    """True si NetworkManager reporta el estado global "connected" (implica
-    tener default route, no solo estar asociado a un AP)."""
+    """True si la Pi está conectada a una red (WiFi o cable), tenga o no
+    salida a internet: "connected", "connected (site only)" o "connected
+    (local only)". Si el WiFi está bien pero el proveedor de internet se cayó,
+    prender el hotspot no ayuda (y desconectaría la red buena): el agente
+    muestra "Sin conexión" y se reconecta solo cuando vuelve internet."""
     try:
         result = _run("-t", "-f", "STATE", "general", "status", check=False)
     except (subprocess.TimeoutExpired, FileNotFoundError):
         return False
-    return result.returncode == 0 and result.stdout.strip() == "connected"
+    return result.returncode == 0 and result.stdout.strip().startswith("connected")
 
 
 def scan_networks() -> list[str]:
