@@ -133,7 +133,7 @@ systemctl enable -q spinpay-agent.service
 if [[ $ALIGERAR -eq 1 ]]; then
   echo "==> Aligerando el sistema..."
   for s in bluetooth.service hciuart.service ModemManager.service triggerhappy.service \
-           cups.service cups-browsed.service avahi-daemon.service \
+           cups.service cups-browsed.service \
            apt-daily.timer apt-daily-upgrade.timer man-db.timer e2scrub_all.timer; do
     if systemctl list-unit-files "$s" >/dev/null 2>&1 && systemctl is-enabled "$s" >/dev/null 2>&1; then
       systemctl disable --now -q "$s" 2>/dev/null && echo "    desactivado $s"

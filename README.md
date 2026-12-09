@@ -29,7 +29,7 @@ cd /opt/spinpay-agent
 ./scripts/bootstrap-pi.sh --canales 2 --aligerar
 ```
 - `--canales 1|2`: cantidad de máquinas.
-- `--aligerar`: desactiva bluetooth, impresoras, avahi y tareas apt diarias, y limita los logs a 30 MB.
+- `--aligerar`: desactiva bluetooth, impresoras y tareas apt diarias, y limita los logs a 30 MB.
 - `--portal`: instala el portal de WiFi (hotspot `SpinPay-Setup-…`), útil si el equipo se lleva a un sitio sin WiFi configurado.
 
 Al arrancar, la pantalla muestra un **código de 6 dígitos por máquina**. En el panel: **Dispositivos → Vincular**, con el código, el tipo (lavadora/secadora) y el nombre. Con 2 máquinas aparecen dos códigos seguidos (máquina 1 y máquina 2).
