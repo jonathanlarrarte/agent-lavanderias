@@ -20,14 +20,12 @@ import uvicorn
 from app.wifi_portal import nm
 from app.wifi_portal.server import app
 
-structlog.configure(
-    processors=[structlog.processors.format_exc_info, structlog.processors.JSONRenderer()]
-)
+structlog.configure(processors=[structlog.processors.format_exc_info, structlog.processors.JSONRenderer()])
 logger = structlog.get_logger()
 
 GRACE_SECONDS = 45
-AP_SSID_PREFIX = "QR-Setup-"
-AP_PASSWORD = "qrpagos1234"  # ver README — cambiar acá si hace falta más seguridad
+AP_SSID_PREFIX = "SpinPay-Setup-"
+AP_PASSWORD = "spinpay1234"  # red temporal solo durante la configuración
 # nmcli device wifi hotspot puede fallar de forma transitoria — el chip wifi
 # todavía soltando el modo cliente, un scan en curso, etc. — encontrado real
 # probando en una red nueva: la primera llamada falló y, como el código no

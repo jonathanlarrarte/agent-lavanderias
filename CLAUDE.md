@@ -1,9 +1,12 @@
 # agent-lavanderias
 
-Firmware del dispositivo (Raspberry Pi Zero 2W) para `lavanderia-qr` — repo hermano del backend/panel/app, separado a propósito para que una Pi pueda clonar solo esto sin el resto de la plataforma.
+Firmware SpinPay para Raspberry Pi Zero 2W. Ver README.md (instalación, pines, operación). El backend, el panel y la app están en el repo hermano [`lavanderias`](https://github.com/jonathanlarrarte/lavanderias); las decisiones de diseño, en `docs/lavanderia-qr-spec.md` de ese repo.
 
-**El plan de cambios y las decisiones de diseño viven en el otro repo:** [`lavanderias`](https://github.com/jonathanlarrarte/lavanderias), especialmente `docs/lavanderia-qr-spec.md` (pinout de hardware confirmado, modelo de 1 o 2 canales de relé, pulso = duración real del ciclo, botones físicos opcionales).
+**Estado (2026-12): v2 implementada y probada E2E contra el servidor** (2 canales, enrolamiento real, mTLS, pago desde la app → relé correcto, reinicio a mitad de ciclo). Falta validar en la Pi real con el relé de 2 canales y los botones.
 
-**Estado actual (2026-12):** copia tal cual del `device-agent/` de `plataforma-qr` en el momento del fork — todavía sin simplificar ni con los cambios nuevos (sigue con la lógica de pulso breve tipo "crédito", no la de sostener el relé toda la duración del ciclo). La implementación real todavía no arrancó.
+Hardware ya validado en una Pi real: pantalla ILI9341 (secuencia de init de fbtft, en display.py), relé con polaridad normal, backend `lgpio`, enrolamiento con `http2=True` (regla de Cloudflare delante de la API).
 
-**Hardware ya validado en una Pi real** (ver spec en el repo `lavanderias`): pantalla ILI9341, relé (polaridad activa normal, sin `active_high=False`), backend `lgpio` en vez de `RPi.GPIO`, enrolamiento con `http2=True` (necesario por una regla de Cloudflare delante de la API).
+Reglas:
+- No reiniciar el servicio con un ciclo activo (el relé es el interruptor de marcha).
+- La pantalla redibuja solo ante cambios: no agregar animaciones ni loops a FPS fijo (Pi Zero, CPU limitada).
+- Probar con `docker run` en la red `lavanderias_default` (ver README) antes de tocar la Pi.

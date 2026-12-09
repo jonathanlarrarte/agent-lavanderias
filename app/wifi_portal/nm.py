@@ -27,9 +27,7 @@ FALLBACK_AP_IP = "10.42.0.1"
 
 
 def _run(*args: str, check: bool = True) -> subprocess.CompletedProcess:
-    return subprocess.run(
-        ["nmcli", *args], capture_output=True, text=True, check=check, timeout=30
-    )
+    return subprocess.run(["nmcli", *args], capture_output=True, text=True, check=check, timeout=30)
 
 
 def is_connected() -> bool:

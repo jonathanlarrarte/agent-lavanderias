@@ -1,80 +1,162 @@
-"""Entry point del device-agent. Ver docs/arquitectura-plataforma-pagos-qr.md
-§1.2. Corre en modo consola (sin GPIO/pantalla real) hasta que llegue la Pi
-Zero 2W — pensado para que display.py/actuators.py sean lo único que haya
-que reemplazar cuando eso pase.
+"""SpinPay — agente del dispositivo (Raspberry Pi Zero 2W).
 
-Identidad: si EMPRESA_ID/DEVICE_ID vienen seteados (modo manual, ver README),
-se usan directo. Si no, se enrola con certificado X.509 (docs §6, ver
-app/enrollment.py) — código de emparejamiento por pantalla + poll hasta que
-un admin lo vincula. La identidad enrolada se persiste en DEVICE_DATA_DIR y
-sobrevive reinicios.
-
-Conexión MQTT: en modo manual va en plano (sin cert, no hay con qué hacer
-mTLS). Con identidad enrolada (cert real firmado por la CA propia, §6) va
-por mTLS contra el listener SSL de EMQX, verificando el server cert de EMQX
-contra la misma CA.
-
-TODO pendientes de una iteración futura (no bloquean probar el loop MQTT):
-  - local_store.py (SQLite): cola de eventos offline + reconexión con backoff.
-  - Generación real del QR (librería `qrcode`/`segno`) — hoy solo se imprime
-    la checkout_url en texto.
+1. Enrola cada canal (1 o 2 máquinas, CANALES en .env) la primera vez:
+   código en pantalla → el admin lo vincula en el panel eligiendo
+   lavadora o secadora. La identidad queda en DEVICE_DATA_DIR/canalN.
+2. Una conexión MQTT por máquina (mTLS): heartbeat cada 30 s, estado
+   idle/active, y escucha los pagos (sessions/+).
+3. Pago "pagado" → relé de ese canal encendido los minutos del ciclo.
+4. Pantalla: QR de la máquina elegida (abre la app en /m/{device_id}).
+   Con 2 máquinas, el botón 1 o 2 elige cuál se muestra; el pago siempre
+   enciende el relé de la máquina pagada, sea cual sea la que esté en
+   pantalla.
 """
 
 import asyncio
+import signal
 
 import structlog
 
 from app import display
+from app.actuators import Botones, Reles
+from app.canal import Canal
 from app.config import settings
-from app.enrollment import Identity, enroll_with_retry, tls_material
-from app.mqtt_client import DeviceMQTTClient, run_heartbeat_loop
-from app.state_machine import StateMachine
+from app.enrollment import enroll_with_retry, tls_material
+from app.mqtt_client import DeviceMQTTClient
 
 structlog.configure(
-    processors=[structlog.processors.format_exc_info, structlog.processors.JSONRenderer()]
+    processors=[
+        structlog.processors.TimeStamper(fmt="iso"),
+        structlog.processors.format_exc_info,
+        structlog.processors.JSONRenderer(),
+    ]
 )
 logger = structlog.get_logger()
 
 
-async def _resolve_identity() -> tuple[Identity, bool]:
-    """Devuelve (identity, es_manual)."""
-    if settings.manual_empresa_id and settings.manual_device_id:
-        logger.info("identidad_manual", device_id=settings.manual_device_id)
-        identity = Identity(
-            empresa_id=settings.manual_empresa_id, device_id=settings.manual_device_id
+class Tablero:
+    """Decide qué muestra la única pantalla."""
+
+    def __init__(self) -> None:
+        self.canales: list[Canal] = []
+        self.elegido = 1
+        self._volver: asyncio.TimerHandle | None = None
+
+    def elegir(self, numero: int) -> None:
+        if numero > len(self.canales):
+            return
+        logger.info("boton_presionado", canal=numero)
+        self.elegido = numero
+        self._programar_vuelta()
+        self.refrescar()
+
+    def _programar_vuelta(self) -> None:
+        if self._volver:
+            self._volver.cancel()
+            self._volver = None
+        if self.elegido != 1 and settings.volver_a_canal1_seg > 0:
+            loop = asyncio.get_running_loop()
+            self._volver = loop.call_later(settings.volver_a_canal1_seg, self.elegir, 1)
+
+    def cambio(self, canal: Canal) -> None:
+        # Al arrancar un ciclo se muestra esa máquina (confirma el pago).
+        if canal.activo and canal.numero != self.elegido:
+            self.elegido = canal.numero
+            self._programar_vuelta()
+        self.refrescar()
+
+    def refrescar(self) -> None:
+        if not self.canales:
+            return
+        c = self.canales[self.elegido - 1]
+        display.set_online(c.online)
+        pestanas = [
+            display.Pestana(
+                canal=x.numero,
+                tipo=x.identidad.tipo,
+                nombre=x.identidad.nombre or f"Máquina {x.numero}",
+                estado="Fuera de servicio" if x.fuera_de_servicio else "Libre",
+                activa=x.numero == self.elegido,
+                fin_monotonic=x.fin_monotonic,
+            )
+            for x in self.canales
+        ]
+        vista = display.Vista(
+            canal=c.numero,
+            tipo=c.identidad.tipo,
+            nombre=c.identidad.nombre or f"Máquina {c.numero}",
+            codigo=c.identidad.codigo,
+            url=f"{settings.app_web_base_url}/m/{c.identidad.device_id}",
+            pestanas=pestanas,
         )
-        return identity, True
-    identity = await enroll_with_retry(settings.api_base_url, settings.device_data_dir)
-    return identity, False
+        if c.activo and c.fin_monotonic:
+            display.show_ciclo(vista, c.fin_monotonic, c.total_seg, c.fin_reloj)
+        elif c.fuera_de_servicio:
+            display.show_fuera_de_servicio(vista, c.fuera_de_servicio)
+        else:
+            display.show_maquina(vista)
+
+
+async def _heartbeats(canales: list[Canal]) -> None:
+    while True:
+        for c in canales:
+            if c.mqtt:
+                c.mqtt.publish_heartbeat()
+        await asyncio.sleep(settings.heartbeat_interval_seg)
 
 
 async def main() -> None:
-    render_task = asyncio.create_task(display.run_render_loop())
+    loop = asyncio.get_running_loop()
+    render = asyncio.create_task(display.run_render_loop())
+    display.show_inicio("Iniciando…")
 
-    identity, es_manual = await _resolve_identity()
-    tls = None if es_manual else tls_material(settings.device_data_dir)
-    # Máquina autoasistida: siempre tiene que haber un QR escaneable en
-    # pantalla, sin depender de que nada externo dispare una sesión — ver
-    # display.show_idle().
-    display.set_storefront_url(f"{settings.checkout_web_base_url}/d/{identity.device_id}")
+    n = settings.canales
+    reles = Reles(settings.pines_rele[:n])
+    reles.apagar_todos()
 
-    mqtt = DeviceMQTTClient(empresa_id=identity.empresa_id, device_id=identity.device_id, tls=tls)
-    state_machine = StateMachine(mqtt)
+    parada = asyncio.Event()
+    for sig in (signal.SIGTERM, signal.SIGINT):
+        loop.add_signal_handler(sig, parada.set)
 
-    mqtt.wire(
-        on_session=state_machine.on_session_message,
-        on_commands=state_machine.on_commands_message,
-        on_license=state_machine.on_license_message,
-    )
+    tablero = Tablero()
+    for numero in range(1, n + 1):
+        data_dir = f"{settings.device_data_dir}/canal{numero}"
+        identidad = await enroll_with_retry(settings.api_base_url, data_dir, numero, n)
+        canal = Canal(numero, identidad, reles, data_dir, tablero.cambio)
+        tls = tls_material(data_dir)
+        assert tls is not None, "identidad sin certificado"
+        canal.mqtt = DeviceMQTTClient(
+            empresa_id=identidad.empresa_id,
+            device_id=identidad.device_id,
+            tls=tls,
+            on_message=canal.manejar,
+            on_online=canal.set_online,
+        )
+        tablero.canales.append(canal)
+        logger.info("canal_listo", canal=numero, device_id=identidad.device_id, tipo=identidad.tipo)
 
-    await mqtt.connect()
-    await state_machine.start()
+    display.show_inicio("Conectando…")
+    for c in tablero.canales:
+        assert c.mqtt is not None
+        await c.mqtt.connect()
+        c.mqtt.publish_status(c.estado_db())
+    tablero.refrescar()
 
-    try:
-        await run_heartbeat_loop(mqtt)
-    finally:
-        await mqtt.disconnect()
-        render_task.cancel()
+    botones = None
+    if n > 1:
+        botones = Botones(settings.pines_boton[:n], lambda c: loop.call_soon_threadsafe(tablero.elegir, c))
+
+    latido = asyncio.create_task(_heartbeats(tablero.canales))
+    await parada.wait()
+
+    logger.info("deteniendo")
+    latido.cancel()
+    reles.apagar_todos()
+    for c in tablero.canales:
+        if c.mqtt:
+            await c.mqtt.disconnect()
+    render.cancel()
+    del botones
 
 
 if __name__ == "__main__":
