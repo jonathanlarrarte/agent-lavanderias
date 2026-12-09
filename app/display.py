@@ -293,6 +293,7 @@ class Pestana:
     nombre: str
     estado: str  # "Libre" o "Fuera de servicio" (si no hay ciclo)
     fin_monotonic: float | None = None  # con ciclo: los minutos se calculan al dibujar
+    total_seg: float = 0.0  # duración del ciclo, para la barra de progreso
 
 
 def _texto_estado(p: "Pestana") -> str:
@@ -302,28 +303,40 @@ def _texto_estado(p: "Pestana") -> str:
 
 
 def _refresco_de(pestanas: list["Pestana"]) -> float | None:
-    return 30 if any(p.fin_monotonic for p in pestanas) else None
+    return 15 if any(p.fin_monotonic for p in pestanas) else None
+
+
+ALTO_PESTANAS = 70  # alto del bloque de estados con 2 máquinas
 
 
 def _pestanas(draw, ancho: int, alto: int, pestanas: list[Pestana]) -> None:
-    """Con 2 máquinas: abajo el estado de cada una (no se eligen aquí: la
-    app pregunta lavar o secar al escanear el QR)."""
+    """Con 2 máquinas: abajo el estado de cada una. Si una está en uso, sus
+    minutos van grandes con barra de progreso (no se eligen aquí: la app
+    pregunta lavar o secar al escanear el QR)."""
     if len(pestanas) < 2:
         return
-    y0, y1 = alto - 50, alto - 8
+    y0, y1 = alto - ALTO_PESTANAS, alto - 6
     w = (ancho - 30) // 2
     for i, p in enumerate(pestanas):
         x0 = 10 + i * (w + 10)
         seca = p.tipo == "secadora"
         en_uso = p.fin_monotonic is not None
-        fondo = (CORAL if seca else CIAN_2) if en_uso else NAVY_2
-        draw.rounded_rectangle([x0, y0, x0 + w, y1], radius=12, fill=fondo)
-        _icono(draw, x0 + 6, y0 + 8, 26, p.tipo)
-        etiqueta = "Secadora" if seca else "Lavadora"
-        draw.text((x0 + 37, y0 + 6), etiqueta, font=_font(12), fill=BLANCO)
-        punto = BLANCO if en_uso else (AMBAR if p.estado != "Libre" else VERDE)
-        draw.ellipse([x0 + 37, y0 + 26, x0 + 43, y0 + 32], fill=punto)
-        draw.text((x0 + 47, y0 + 22), _texto_estado(p), font=_font(10, False), fill=BLANCO if en_uso else TEXTO_SUAVE)
+        color = CORAL if seca else CIAN_2
+        draw.rounded_rectangle([x0, y0, x0 + w, y1], radius=12, fill=color if en_uso else NAVY_2)
+        _icono(draw, x0 + 6, y0 + 7, 22, p.tipo)
+        draw.text((x0 + 33, y0 + 9), "Secadora" if seca else "Lavadora", font=_font(12), fill=BLANCO)
+        if en_uso:
+            restante = max(0.0, p.fin_monotonic - time.monotonic())
+            mins = max(1, int(restante // 60) + (1 if restante % 60 else 0))
+            draw.text((x0 + 8, y0 + 31), f"{mins} min", font=_font(18), fill=BLANCO)
+            frac = 1 - restante / p.total_seg if p.total_seg else 0
+            bx0, bx1, by = x0 + 8, x0 + w - 8, y1 - 9
+            draw.rounded_rectangle([bx0, by, bx1, by + 4], radius=2, fill=NAVY)
+            draw.rounded_rectangle([bx0, by, bx0 + max(4, int((bx1 - bx0) * frac)), by + 4], radius=2, fill=BLANCO)
+        else:
+            libre = p.estado == "Libre"
+            draw.ellipse([x0 + 9, y0 + 39, x0 + 17, y0 + 47], fill=VERDE if libre else AMBAR)
+            draw.text((x0 + 22, y0 + 35), p.estado if libre else "No disponible", font=_font(13, False), fill=TEXTO_SUAVE)
 
 
 def _centrado_en(draw, texto: str, x0: int, x1: int, y: int, font, fill) -> None:
@@ -363,7 +376,7 @@ def show_maquina(v: Vista) -> None:
             _cabecera_maquina(draw, ancho, v.tipo, "Lavar o secar", "Escanea, elige y paga en la app")
         else:
             _cabecera_maquina(draw, ancho, v.tipo, v.nombre, "Escanea y paga desde la app")
-        abajo = 58 if len(v.pestanas) > 1 else 30
+        abajo = ALTO_PESTANAS + 8 if len(v.pestanas) > 1 else 30
         lado = min(ancho - 64, alto - 92 - abajo - 22)
         x, y = (ancho - lado) // 2, 92
         draw.rounded_rectangle([x - 10, y - 10, x + lado + 10, y + lado + 10], radius=16, fill=BLANCO)

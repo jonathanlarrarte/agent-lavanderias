@@ -35,11 +35,17 @@ structlog.configure(
 logger = structlog.get_logger()
 
 
+# Segundos que se ve la cuenta regresiva grande al arrancar un ciclo (2 máquinas).
+DESTACADA_SEG = 20
+
+
 class Pi:
     def __init__(self, identidad: Identity, reles: Reles) -> None:
         self.identidad = identidad
         self._reles = reles
         self.canales: dict[int, Canal] = {}
+        self._destacada: int | None = None  # canal con la cuenta grande en pantalla
+        self._sesiones_destacadas: list[str] = []  # una sola vez por pago
         self.mqtt: DeviceMQTTClient | None = None
         self.online = False
 
@@ -91,7 +97,23 @@ class Pi:
 
     # ------------------------------------------------------------ pantalla
     def cambio(self, canal: Canal) -> None:
+        # Al arrancar un ciclo, la cuenta regresiva grande de esa máquina se
+        # ve DESTACADA_SEG como confirmación; después vuelve el QR (con 2
+        # máquinas hace falta para pagar la otra) y los minutos abajo.
+        sesion = getattr(canal, "_session_id", None)
+        if canal.activo and sesion and sesion not in self._sesiones_destacadas:
+            self._sesiones_destacadas = (self._sesiones_destacadas + [sesion])[-10:]
+            self._destacada = canal.numero
+            loop = asyncio.get_running_loop()
+            loop.call_later(DESTACADA_SEG, self._fin_destacada, canal.numero)
+        elif not canal.activo and self._destacada == canal.numero:
+            self._destacada = None
         self.refrescar()
+
+    def _fin_destacada(self, numero: int) -> None:
+        if self._destacada == numero:
+            self._destacada = None
+            self.refrescar()
 
     def refrescar(self) -> None:
         """Un solo QR por Pi (el de la máquina del canal 1): la app pregunta
@@ -108,6 +130,7 @@ class Pi:
                 nombre=x.nombre,
                 estado="Fuera de servicio" if x.fuera_de_servicio else "Libre",
                 fin_monotonic=x.fin_monotonic if x.activo else None,
+                total_seg=x.total_seg,
             )
             for x in maquinas
         ]
@@ -119,7 +142,14 @@ class Pi:
             url=f"{settings.app_web_base_url}/m/{c.info.get('device_id')}",
             pestanas=pestanas,
         )
-        if len(maquinas) > 1:
+        d = self.canales.get(self._destacada) if self._destacada else None
+        if len(maquinas) > 1 and d is not None and d.activo and d.fin_monotonic:
+            vd = display.Vista(
+                canal=d.numero, tipo=d.tipo, nombre=d.nombre, codigo=d.info.get("codigo"),
+                url=vista.url, pestanas=pestanas,
+            )
+            display.show_ciclo(vd, d.fin_monotonic, d.total_seg, d.fin_reloj)
+        elif len(maquinas) > 1:
             # El QR siempre visible: si una está en uso, la otra se puede pagar.
             display.show_maquina(vista)
         elif c.activo and c.fin_monotonic:
