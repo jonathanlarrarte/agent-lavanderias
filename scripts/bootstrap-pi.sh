@@ -2,20 +2,24 @@
 # Instalador del agente SpinPay en la Raspberry Pi (Zero 2W, Raspberry Pi OS
 # Bookworm/Trixie). Se corre desde la carpeta del repo clonado:
 #
-#   sudo ./scripts/bootstrap-pi.sh [--portal] [--aligerar]
+#   sudo ./scripts/bootstrap-pi.sh [--aligerar] [--sin-portal]
 #
 #   (La segunda máquina se agrega desde el panel con el "+" del dispositivo.)
-#   --portal     instala también el portal de WiFi (hotspot de configuración).
+#   --sin-portal no instala el portal de WiFi. Por defecto se instala: si al
+#                arrancar no hay una red WiFi conocida, la Pi crea el hotspot
+#                SpinPay-Setup-XXXX para configurarla (solo corre al bootear,
+#                no consume CPU después).
 #   --aligerar   desactiva servicios que no usa (bluetooth, impresoras...) y
 #                limita los logs, para dejar la CPU y la SD tranquilas.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 DIR="$(pwd)"
 
-PORTAL=0; ALIGERAR=0
+PORTAL=1; ALIGERAR=0
 while [[ $# -gt 0 ]]; do
   case "$1" in
-    --portal) PORTAL=1; shift ;;
+    --portal) PORTAL=1; shift ;;  # compatibilidad: ya es el default
+    --sin-portal) PORTAL=0; shift ;;
     --aligerar) ALIGERAR=1; shift ;;
     *) echo "Opción desconocida: $1"; exit 1 ;;
   esac
@@ -108,6 +112,9 @@ Before=spinpay-agent.service
 
 [Service]
 Type=oneshot
+# El hotspot puede quedar esperando a que alguien configure la red: sin
+# límite de tiempo (el agente arranca cuando el portal termina).
+TimeoutStartSec=infinity
 WorkingDirectory=$DIR
 ExecStart=$DIR/.venv/bin/python -m app.wifi_portal
 
@@ -115,6 +122,9 @@ ExecStart=$DIR/.venv/bin/python -m app.wifi_portal
 WantedBy=multi-user.target
 UNIT
   systemctl enable -q spinpay-wifi.service
+else
+  systemctl disable -q spinpay-wifi.service 2>/dev/null || true
+  rm -f /etc/systemd/system/spinpay-wifi.service
 fi
 systemctl daemon-reload
 systemctl enable -q spinpay-agent.service

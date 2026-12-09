@@ -31,7 +31,13 @@ cd /opt/spinpay-agent
 ./scripts/bootstrap-pi.sh --aligerar
 ```
 - `--aligerar`: desactiva bluetooth, impresoras y tareas apt diarias, y limita los logs a 30 MB.
-- `--portal`: instala el portal de WiFi (hotspot `SpinPay-Setup-…`), útil si el equipo se lleva a un sitio sin WiFi configurado.
+- `--sin-portal`: no instala el portal de WiFi (por defecto sí se instala).
+
+## WiFi y sin internet
+- Al arrancar, si en 45 s no conecta a ninguna red conocida, la Pi crea el hotspot **`SpinPay-Setup-XXXX`** (clave `spinpay1234`) y muestra en pantalla la IP a abrir (normalmente `http://10.42.0.1`). Desde el celular se elige la red del local y su clave. La página del celular puede quedarse en "Conectando…": la confirmación sale en la pantalla de la Pi.
+- Si nadie usa el hotspot en 5 minutos, lo apaga, vuelve a probar las redes conocidas y, si no aparecen, lo prende otra vez. Así, si se va la luz y el router tarda más que la Pi en volver, no queda atascada en modo configuración.
+- Si el WiFi conecta pero no hay internet, no se prende el hotspot: la pantalla muestra "Sin conexión", un ciclo en curso sigue hasta terminar y el agente se reconecta solo. Pagar sí necesita internet (la wallet está en el servidor).
+- El portal solo corre al arrancar; después no consume CPU.
 
 Al arrancar, la pantalla muestra **un código de 6 dígitos**. En el panel: **Dispositivos → Vincular**, con el código, el tipo (lavadora/secadora) y el nombre de la máquina 1. Para la segunda máquina: botón **"+"** en la tarjeta del dispositivo → tipo y nombre. La Pi la recibe al instante por MQTT (no hace falta reiniciar). Luego se crean los ciclos de cada máquina.
 
