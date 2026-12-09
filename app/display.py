@@ -292,7 +292,6 @@ class Pestana:
     tipo: str
     nombre: str
     estado: str  # "Libre" o "Fuera de servicio" (si no hay ciclo)
-    activa: bool
     fin_monotonic: float | None = None  # con ciclo: los minutos se calculan al dibujar
 
 
@@ -307,21 +306,24 @@ def _refresco_de(pestanas: list["Pestana"]) -> float | None:
 
 
 def _pestanas(draw, ancho: int, alto: int, pestanas: list[Pestana]) -> None:
-    """Con 2 máquinas: abajo una pestaña por botón, la elegida resaltada."""
+    """Con 2 máquinas: abajo el estado de cada una (no se eligen aquí: la
+    app pregunta lavar o secar al escanear el QR)."""
     if len(pestanas) < 2:
         return
     y0, y1 = alto - 50, alto - 8
     w = (ancho - 30) // 2
     for i, p in enumerate(pestanas):
         x0 = 10 + i * (w + 10)
-        fondo = BLANCO if p.activa else NAVY_2
-        tinta = NAVY if p.activa else TEXTO_SUAVE
+        seca = p.tipo == "secadora"
+        en_uso = p.fin_monotonic is not None
+        fondo = (CORAL if seca else CIAN_2) if en_uso else NAVY_2
         draw.rounded_rectangle([x0, y0, x0 + w, y1], radius=12, fill=fondo)
-        draw.ellipse([x0 + 7, y0 + 11, x0 + 27, y0 + 31], fill=CIAN_2 if p.activa else NAVY)
-        _centrado_en(draw, str(p.canal), x0 + 7, x0 + 27, y0 + 13, _font(12), BLANCO)
-        etiqueta = "Secadora" if p.tipo == "secadora" else "Lavadora"
-        draw.text((x0 + 33, y0 + 6), etiqueta, font=_font(12), fill=tinta)
-        draw.text((x0 + 33, y0 + 22), _texto_estado(p), font=_font(10, False), fill=tinta)
+        _icono(draw, x0 + 6, y0 + 8, 26, p.tipo)
+        etiqueta = "Secadora" if seca else "Lavadora"
+        draw.text((x0 + 37, y0 + 6), etiqueta, font=_font(12), fill=BLANCO)
+        punto = BLANCO if en_uso else (AMBAR if p.estado != "Libre" else VERDE)
+        draw.ellipse([x0 + 37, y0 + 26, x0 + 43, y0 + 32], fill=punto)
+        draw.text((x0 + 47, y0 + 22), _texto_estado(p), font=_font(10, False), fill=BLANCO if en_uso else TEXTO_SUAVE)
 
 
 def _centrado_en(draw, texto: str, x0: int, x1: int, y: int, font, fill) -> None:
@@ -351,12 +353,16 @@ class Vista:
 def show_maquina(v: Vista) -> None:
     """Máquina libre: QR que abre la app en /m/{device_id}."""
     if not _hardware_ok:
-        print(f"[pantalla] canal {v.canal} LIBRE ({v.tipo}: {v.nombre}) — QR {v.url}")
+        estados = " | ".join(f"{p.tipo} {_texto_estado(p)}" for p in v.pestanas) if len(v.pestanas) > 1 else ""
+        print(f"[pantalla] canal {v.canal} LIBRE ({v.tipo}: {v.nombre}) — QR {v.url}" + (f" — {estados}" if estados else ""))
         return
 
     def content(base, draw, ancho, alto):
         _barra_superior(draw, ancho)
-        _cabecera_maquina(draw, ancho, v.tipo, v.nombre, "Escanea y paga desde la app")
+        if len(v.pestanas) > 1:
+            _cabecera_maquina(draw, ancho, v.tipo, "Lavar o secar", "Escanea, elige y paga en la app")
+        else:
+            _cabecera_maquina(draw, ancho, v.tipo, v.nombre, "Escanea y paga desde la app")
         abajo = 58 if len(v.pestanas) > 1 else 30
         lado = min(ancho - 64, alto - 92 - abajo - 22)
         x, y = (ancho - lado) // 2, 92

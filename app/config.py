@@ -21,12 +21,8 @@ class Settings:
     # Cuántas máquinas maneja la Pi lo decide el panel (el "+" de la ficha
     # del dispositivo agrega la del canal 2); acá solo van los pines.
     # Pinout validado en hardware (spec §2): IN1 = GPIO26 (pin 37),
-    # IN2 = GPIO6 (pin 31); botones GPIO12 (pin 32) y GPIO13 (pin 33).
+    # IN2 = GPIO6 (pin 31).
     pines_rele: list[int] = _lista_int(os.environ.get("PINES_RELE", "26,6"))
-    pines_boton: list[int] = _lista_int(os.environ.get("PINES_BOTON", "12,13"))
-    # Tras tocar un botón, la pantalla vuelve a la máquina 1 pasado este
-    # tiempo sin actividad (0 = se queda en la última elegida).
-    volver_a_canal1_seg: int = int(os.environ.get("VOLVER_A_CANAL1_SEG", "90"))
 
     mqtt_host: str = os.environ.get("MQTT_HOST", "spinpay-mqtt.unyrealsoftapp.com")
     mqtt_port_tls: int = int(os.environ.get("MQTT_PORT_TLS", "8883"))

@@ -4,10 +4,10 @@ Firmware para la Raspberry Pi Zero 2W que controla **1 o 2 máquinas** (lavadora
 
 ## Cómo funciona
 - Se vincula **un solo dispositivo** (un código). Es la máquina del **canal 1**. Si la Pi también controla otra máquina, se agrega en el panel con el botón **"+"** del dispositivo: queda como **canal 2**, sin otro código.
-- Cada canal es un relé y un botón: canal 1 → relé IN1 y botón 1, canal 2 → relé IN2 y botón 2.
-- La pantalla muestra el **QR de la máquina**. El vecino lo escanea, elige el ciclo en la app y paga con su wallet.
+- Cada canal es un relé: canal 1 → IN1, canal 2 → IN2. No hay botones físicos.
+- La pantalla muestra **un solo QR por Pi**. El vecino lo escanea; si la Pi tiene 2 máquinas, la app pregunta **"¿Lavar o secar?"** (con las dos máquinas animadas), luego muestra los ciclos de la elegida y cobra de la wallet.
 - La API publica el pago por MQTT. El agente **enciende el relé de esa máquina durante todo el ciclo** (ej. 45 min) y luego lo apaga.
-- Con 2 máquinas la pantalla muestra **dos pestañas** abajo (ej. Lavadora / Secadora) y el QR de la elegida. El **botón 1 o 2** cambia de máquina; tras 90 s vuelve a la 1. El relé que se enciende es siempre el de la máquina pagada.
+- Con 2 máquinas, abajo del QR se ve el estado de cada una (Libre / 23 min). El QR sigue visible aunque una esté en uso, para poder pagar la otra.
 - Cada máquina tiene sus **ciclos** (ej. lavado 30 min, lavado 60 min, secado 15 min), que el admin crea en el panel. El vecino elige uno y la wallet descuenta su precio.
 - Los estados de cada máquina (libre, en uso, sin conexión) llegan al panel y a la app en tiempo real.
 
@@ -17,10 +17,8 @@ Firmware para la Raspberry Pi Zero 2W que controla **1 o 2 máquinas** (lavadora
 | Relé VCC / GND | 4 (o 2) / 34 | 5V / GND |
 | Relé canal 1 (IN1) | 37 | GPIO26 |
 | Relé canal 2 (IN2) | 31 | GPIO6 |
-| Botón máquina 1 | 32 | GPIO12 |
-| Botón máquina 2 | 33 | GPIO13 |
 
-Los botones van **entre el GPIO y GND** (pin 30, 34 o 39). Se usa el pull-up interno, así que no hace falta resistencia. Con 1 sola máquina no se cablean.
+Con 1 sola máquina solo se cablea IN1.
 
 ## Instalación (por SSH, como root)
 ```bash

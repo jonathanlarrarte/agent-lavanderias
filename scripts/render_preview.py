@@ -23,8 +23,9 @@ display._device = falsa
 display._hardware_ok = True
 
 url = "https://spinpay.unyrealsoftapp.com/m/0b2e4ae5-635a-436b-906a-529d28f642de"
-p1 = display.Pestana(1, "lavadora", "Lavadora Torre 1", "Libre", True)
-p2 = display.Pestana(2, "secadora", "Secadora Torre 1", "", False, fin_monotonic=time.monotonic() + 23 * 60)
+p1 = display.Pestana(1, "lavadora", "Lavadora Torre 1", "Libre")
+p2 = display.Pestana(2, "secadora", "Secadora Torre 1", "Libre")
+p2_uso = display.Pestana(2, "secadora", "Secadora Torre 1", "", fin_monotonic=time.monotonic() + 23 * 60)
 pantallas = {
     "1-una-maquina": lambda: display.show_maquina(
         display.Vista(1, "lavadora", "Lavadora Torre 1", "LV-0001", url)
@@ -32,18 +33,11 @@ pantallas = {
     "2-dos-maquinas": lambda: display.show_maquina(
         display.Vista(1, "lavadora", "Lavadora Torre 1", "LV-0001", url, [p1, p2])
     ),
-    "3-ciclo": lambda: display.show_ciclo(
-        display.Vista(
-            2,
-            "secadora",
-            "Secadora Torre 1",
-            "SC-0002",
-            url,
-            [
-                display.Pestana(1, "lavadora", "Lavadora Torre 1", "Libre", False),
-                display.Pestana(2, "secadora", "Secadora Torre 1", "", True, time.monotonic() + 23 * 60),
-            ],
-        ),
+    "3-dos-secadora-en-uso": lambda: display.show_maquina(
+        display.Vista(1, "lavadora", "Lavadora Torre 1", "LV-0001", url, [p1, p2_uso])
+    ),
+    "3b-ciclo-una-maquina": lambda: display.show_ciclo(
+        display.Vista(1, "lavadora", "Lavadora Torre 1", "LV-0001", url),
         time.monotonic() + 23 * 60,
         40 * 60,
         "14:35",

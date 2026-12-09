@@ -7,9 +7,10 @@
 3. Máquinas: canal 1 = la vinculada; canal 2 = la que el admin agrega con
    el "+" del panel (llega por el comando "config", sin otro código).
 4. Pago → relé de ESE canal encendido los minutos del ciclo elegido.
-5. Pantalla: QR de la máquina elegida (abre la app en /m/{device_id}). Con
-   2 máquinas, el botón 1 (GPIO12) muestra la del canal 1 y el botón 2
-   (GPIO13) la del canal 2; abajo, una pestaña por máquina.
+5. Pantalla: un solo QR por Pi (abre la app en /m/{device_id del canal 1});
+   la app pregunta "¿Lavar o secar?" y muestra los ciclos de la elegida.
+   Con 2 máquinas, abajo va el estado de cada una (libre / minutos). Sin
+   botones físicos.
 """
 
 import asyncio
@@ -18,7 +19,7 @@ import signal
 import structlog
 
 from app import display
-from app.actuators import Botones, Reles
+from app.actuators import Reles
 from app.canal import Canal
 from app.config import settings
 from app.enrollment import Identity, enroll_with_retry, save_maquinas, tls_material
@@ -41,8 +42,6 @@ class Pi:
         self.canales: dict[int, Canal] = {}
         self.mqtt: DeviceMQTTClient | None = None
         self.online = False
-        self.elegido = 1
-        self._volver: asyncio.TimerHandle | None = None
 
     # ------------------------------------------------------------ máquinas
     def aplicar_maquinas(self, maquinas: list[dict]) -> None:
@@ -66,8 +65,6 @@ class Pi:
                 logger.info("maquina_agregada", canal=numero, tipo=c.tipo, nombre=c.nombre)
                 if self.online:
                     c.set_online(True)
-        if self.elegido not in self.canales:
-            self.elegido = 1
         self.refrescar()
 
     # ------------------------------------------------------------ MQTT
@@ -93,44 +90,26 @@ class Pi:
         self.refrescar()
 
     # ------------------------------------------------------------ pantalla
-    def elegir(self, numero: int) -> None:
-        if numero not in self.canales:
-            return
-        logger.info("boton_presionado", canal=numero)
-        self.elegido = numero
-        self._programar_vuelta()
-        self.refrescar()
-
-    def _programar_vuelta(self) -> None:
-        if self._volver:
-            self._volver.cancel()
-            self._volver = None
-        if self.elegido != 1 and settings.volver_a_canal1_seg > 0:
-            loop = asyncio.get_running_loop()
-            self._volver = loop.call_later(settings.volver_a_canal1_seg, self.elegir, 1)
-
     def cambio(self, canal: Canal) -> None:
-        # Al arrancar un ciclo se muestra esa máquina (confirma el pago).
-        if canal.activo and canal.numero != self.elegido:
-            self.elegido = canal.numero
-            self._programar_vuelta()
         self.refrescar()
 
     def refrescar(self) -> None:
-        c = self.canales.get(self.elegido)
+        """Un solo QR por Pi (el de la máquina del canal 1): la app pregunta
+        si lavar o secar. Con 2 máquinas, abajo va el estado de cada una."""
+        c = self.canales.get(1)
         if c is None:
             return
         display.set_online(self.online)
+        maquinas = sorted(self.canales.values(), key=lambda m: m.numero)
         pestanas = [
             display.Pestana(
                 canal=x.numero,
                 tipo=x.tipo,
                 nombre=x.nombre,
                 estado="Fuera de servicio" if x.fuera_de_servicio else "Libre",
-                activa=x.numero == self.elegido,
-                fin_monotonic=x.fin_monotonic,
+                fin_monotonic=x.fin_monotonic if x.activo else None,
             )
-            for x in sorted(self.canales.values(), key=lambda m: m.numero)
+            for x in maquinas
         ]
         vista = display.Vista(
             canal=c.numero,
@@ -140,13 +119,15 @@ class Pi:
             url=f"{settings.app_web_base_url}/m/{c.info.get('device_id')}",
             pestanas=pestanas,
         )
-        if c.activo and c.fin_monotonic:
+        if len(maquinas) > 1:
+            # El QR siempre visible: si una está en uso, la otra se puede pagar.
+            display.show_maquina(vista)
+        elif c.activo and c.fin_monotonic:
             display.show_ciclo(vista, c.fin_monotonic, c.total_seg, c.fin_reloj)
         elif c.fuera_de_servicio:
             display.show_fuera_de_servicio(vista, c.fuera_de_servicio)
         else:
             display.show_maquina(vista)
-
 
 async def _heartbeat(pi: Pi) -> None:
     while True:
@@ -189,8 +170,6 @@ async def main() -> None:
         pi.mqtt.publish_status(c.estado_db(), canal=c.numero)
     pi.refrescar()
 
-    # Botones siempre activos (pull-up): si no hay 2da máquina, el 2 no hace nada.
-    botones = Botones(settings.pines_boton[:2], lambda n: loop.call_soon_threadsafe(pi.elegir, n))
 
     latido = asyncio.create_task(_heartbeat(pi))
     await parada.wait()
@@ -200,7 +179,6 @@ async def main() -> None:
     reles.apagar_todos()
     await pi.mqtt.disconnect()
     render.cancel()
-    del botones
 
 
 if __name__ == "__main__":
