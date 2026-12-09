@@ -49,6 +49,14 @@ if ! command -v uv >/dev/null 2>&1; then
 fi
 uv python install 3.12 >/dev/null
 
+echo "==> Zona horaria (la pantalla muestra a qué hora termina el ciclo)..."
+if [[ "$(timedatectl show -p Timezone --value 2>/dev/null)" =~ ^(Etc/UTC|UTC|)$ ]]; then
+  timedatectl set-timezone America/Bogota && echo "    America/Bogota"
+else
+  echo "    $(timedatectl show -p Timezone --value)"
+fi
+timedatectl set-ntp true 2>/dev/null || true
+
 echo "==> SPI para la pantalla..."
 CONFIG=/boot/firmware/config.txt; [[ -f $CONFIG ]] || CONFIG=/boot/config.txt
 REINICIAR=0
