@@ -18,9 +18,8 @@ class Settings:
     app_web_base_url: str = os.environ.get("APP_WEB_BASE_URL", "https://spinpay.unyrealsoftapp.com")
     device_data_dir: str = os.environ.get("DEVICE_DATA_DIR", "/data/device")
 
-    # 1 = una máquina (sin botones). 2 = dos máquinas: dos identidades
-    # enroladas por separado, dos relés y un botón por canal (spec §2).
-    canales: int = max(1, min(2, int(os.environ.get("CANALES", "1"))))
+    # Cuántas máquinas maneja la Pi lo decide el panel (el "+" de la ficha
+    # del dispositivo agrega la del canal 2); acá solo van los pines.
     # Pinout validado en hardware (spec §2): IN1 = GPIO26 (pin 37),
     # IN2 = GPIO6 (pin 31); botones GPIO12 (pin 32) y GPIO13 (pin 33).
     pines_rele: list[int] = _lista_int(os.environ.get("PINES_RELE", "26,6"))

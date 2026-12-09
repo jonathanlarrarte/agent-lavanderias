@@ -48,7 +48,7 @@ pantallas = {
         40 * 60,
         "14:35",
     ),
-    "4-vincular": lambda: display.show_pairing_code("482913", 2, 2),
+    "4-vincular": lambda: display.show_pairing_code("482913"),
     "5-fuera-servicio": lambda: display.show_fuera_de_servicio(
         display.Vista(1, "lavadora", "Lavadora Torre 1", "LV-0001", url), "Desactivada por el administrador"
     ),

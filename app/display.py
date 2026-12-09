@@ -319,8 +319,8 @@ def _pestanas(draw, ancho: int, alto: int, pestanas: list[Pestana]) -> None:
         draw.rounded_rectangle([x0, y0, x0 + w, y1], radius=12, fill=fondo)
         draw.ellipse([x0 + 7, y0 + 11, x0 + 27, y0 + 31], fill=CIAN_2 if p.activa else NAVY)
         _centrado_en(draw, str(p.canal), x0 + 7, x0 + 27, y0 + 13, _font(12), BLANCO)
-        nombre = _recortar(draw, p.nombre, _font(11), w - 38)
-        draw.text((x0 + 33, y0 + 6), nombre, font=_font(11), fill=tinta)
+        etiqueta = "Secadora" if p.tipo == "secadora" else "Lavadora"
+        draw.text((x0 + 33, y0 + 6), etiqueta, font=_font(12), fill=tinta)
         draw.text((x0 + 33, y0 + 22), _texto_estado(p), font=_font(10, False), fill=tinta)
 
 
@@ -423,15 +423,14 @@ def show_inicio(mensaje: str) -> None:
     _render(content)
 
 
-def show_pairing_code(codigo: str, canal: int = 1, total: int = 1) -> None:
+def show_pairing_code(codigo: str) -> None:
     if not _hardware_ok:
-        print(f"[pantalla] VINCULAR máquina {canal}/{total} — código {codigo}")
+        print(f"[pantalla] VINCULAR — código {codigo}")
         return
 
     def content(base, draw, ancho, alto):
         _barra_superior(draw, ancho)
-        titulo = "Vincular máquina" if total == 1 else f"Vincular máquina {canal} de {total}"
-        _centrado(draw, titulo, 60, ancho, _font(16), BLANCO)
+        _centrado(draw, "Vincular dispositivo", 60, ancho, _font(16), BLANCO)
         draw.rounded_rectangle([20, 110, ancho - 20, 180], radius=16, fill=BLANCO)
         _centrado(draw, " ".join(codigo), 128, ancho, _font(30), NAVY)
         _centrado(draw, "Panel → Dispositivos → Vincular", 205, ancho, _font(11, False), TEXTO_SUAVE)

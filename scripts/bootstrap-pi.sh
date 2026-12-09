@@ -2,32 +2,25 @@
 # Instalador del agente SpinPay en la Raspberry Pi (Zero 2W, Raspberry Pi OS
 # Bookworm/Trixie). Se corre desde la carpeta del repo clonado:
 #
-#   sudo ./scripts/bootstrap-pi.sh [--canales 1|2] [--portal] [--aligerar] [--si]
+#   sudo ./scripts/bootstrap-pi.sh [--portal] [--aligerar]
 #
-#   --canales N  máquinas que controla este equipo (default: pregunta).
+#   (La segunda máquina se agrega desde el panel con el "+" del dispositivo.)
 #   --portal     instala también el portal de WiFi (hotspot de configuración).
 #   --aligerar   desactiva servicios que no usa (bluetooth, impresoras...) y
 #                limita los logs, para dejar la CPU y la SD tranquilas.
-#   --si         no pregunta nada (usa los valores dados o los default).
 set -euo pipefail
 cd "$(dirname "$0")/.."
 DIR="$(pwd)"
 
-CANALES=""; PORTAL=0; ALIGERAR=0; SI=0
+PORTAL=0; ALIGERAR=0
 while [[ $# -gt 0 ]]; do
   case "$1" in
-    --canales) CANALES="$2"; shift 2 ;;
     --portal) PORTAL=1; shift ;;
     --aligerar) ALIGERAR=1; shift ;;
-    --si) SI=1; shift ;;
     *) echo "Opción desconocida: $1"; exit 1 ;;
   esac
 done
 [[ $EUID -eq 0 ]] || { echo "Correr con sudo (o como root)."; exit 1; }
-preguntar() { # texto default -> respuesta
-  if [[ $SI -eq 1 ]]; then echo "$2"; return; fi
-  local r; read -rp "$1 [$2]: " r; echo "${r:-$2}"
-}
 
 API_HOST="spinpay-api.unyrealsoftapp.com"
 APP_HOST="spinpay.unyrealsoftapp.com"
@@ -35,9 +28,6 @@ APP_HOST="spinpay.unyrealsoftapp.com"
 # broker necesita la conexión TCP de punta a punta.
 MQTT_HOST="spinpay-mqtt.unyrealsoftapp.com"
 DATA_DIR="/var/lib/spinpay-agent"
-
-[[ -n "$CANALES" ]] || CANALES=$(preguntar "¿Cuántas máquinas controla este equipo? (1 o 2)" 1)
-[[ "$CANALES" == 1 || "$CANALES" == 2 ]] || { echo "CANALES debe ser 1 o 2"; exit 1; }
 
 echo "==> Paquetes del sistema (git y la fuente de la pantalla)..."
 apt-get update -qq
@@ -78,13 +68,12 @@ mkdir -p "$DATA_DIR"; chmod 700 "$DATA_DIR"
 cat > .env <<ENV
 DISPLAY_DRIVER=ili9341
 ACTUATOR_DRIVER=gpio
-CANALES=$CANALES
 API_BASE_URL=https://$API_HOST
 APP_WEB_BASE_URL=https://$APP_HOST
 MQTT_HOST=$MQTT_HOST
 DEVICE_DATA_DIR=$DATA_DIR
 ENV
-echo "    $CANALES máquina(s), datos en $DATA_DIR"
+echo "    datos en $DATA_DIR"
 
 echo "==> Servicio systemd..."
 # Se llama directo al Python del venv (no `uv run`): arranca más rápido y

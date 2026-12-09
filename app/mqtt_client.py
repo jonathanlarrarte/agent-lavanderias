@@ -1,4 +1,5 @@
-"""Conexión MQTT (mTLS) de UNA máquina/canal. Topics:
+"""Conexión MQTT (mTLS) de la Pi — una sola, aunque maneje 2 máquinas: los
+mensajes de cada máquina llevan `canal` (1 o 2). Topics:
 empresas/{empresa_id}/dispositivos/{device_id}/{heartbeat|status|telemetry}
 (salida) y sessions/+ | commands | license (entrada)."""
 
@@ -43,7 +44,7 @@ class DeviceMQTTClient:
         self._client.on_connect = self._conectado
         self._client.on_disconnect = self._desconectado
         self._client.on_message = self._mensaje
-        self._estado_pendiente: str | None = None
+        self._estados: dict[int, str] = {}  # último estado por canal
 
     async def connect(self) -> None:
         cert, key, ca = self._tls
@@ -69,8 +70,8 @@ class DeviceMQTTClient:
         logger.info("mqtt_conectado", device_id=self._device_id)
         for sufijo in ("sessions/+", "commands", "license"):
             client.subscribe(f"{self._prefix}/{sufijo}", qos=1)
-        if self._estado_pendiente:
-            self.publish_status(self._estado_pendiente)
+        if self._estados:
+            self._enviar_estados()
         self._on_online(True)
 
     def _desconectado(self, client, packet, exc=None) -> None:
@@ -94,13 +95,21 @@ class DeviceMQTTClient:
         if self._client.is_connected:
             self._client.publish(f"{self._prefix}/heartbeat", b"", qos=0)
 
-    def publish_status(self, estado: str) -> None:
+    def publish_status(self, estado: str, canal: int = 1) -> None:
         # Si no hay conexión, se guarda y se manda apenas vuelva (así el
         # panel no queda con "active" si el ciclo terminó sin red).
-        self._estado_pendiente = estado
+        self._estados[canal] = estado
         if self._client.is_connected:
-            payload = json.dumps({"estado": estado}).encode()
-            self._client.publish(f"{self._prefix}/status", payload, qos=1, retain=True)
+            self._enviar_estados()
+
+    def olvidar_canal(self, canal: int) -> None:
+        self._estados.pop(canal, None)
+
+    def _enviar_estados(self) -> None:
+        # Un solo mensaje retenido con el estado de cada máquina: reemplaza
+        # al LWT "offline" y un retenido por canal se pisaría con el otro.
+        payload = json.dumps({"estados": {str(c): e for c, e in self._estados.items()}}).encode()
+        self._client.publish(f"{self._prefix}/status", payload, qos=1, retain=True)
 
     def publish_telemetry(self, data: dict) -> None:
         if self._client.is_connected:

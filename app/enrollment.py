@@ -1,16 +1,16 @@
-"""Enrolamiento con certificado X.509. Corre una vez por canal, antes de
-que ese canal tenga identidad: genera su propio par de claves (la privada
-nunca sale de acá), pide un CSR firmado a la plataforma, muestra el código
-de emparejamiento en pantalla y hace poll hasta que un admin lo vincula a
-una empresa desde el panel, momento en el que recibe el certificado.
+"""Enrolamiento con certificado X.509, UNA sola vez por Raspberry Pi:
+genera su propio par de claves (la privada nunca sale de acá), pide un CSR
+firmado a la plataforma, muestra el código de emparejamiento en pantalla y
+hace poll hasta que un admin lo vincula desde el panel.
 
-Cada canal (máquina) es un Device distinto con su propia carpeta:
-DEVICE_DATA_DIR/canal1, DEVICE_DATA_DIR/canal2."""
+La Pi es un Device (canal 1). Si el admin le agrega una segunda máquina con
+el "+" del panel, esa llega por MQTT (comando "config") como canal 2 — sin
+otro código. `identity.json` guarda la lista de máquinas por canal."""
 
 import asyncio
 import json
 import uuid
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 
 import httpx
@@ -30,10 +30,12 @@ POLL_INTERVAL_SEG = 3
 @dataclass
 class Identity:
     empresa_id: str
-    device_id: str
-    tipo: str = "lavadora"
-    codigo: str | None = None
-    nombre: str | None = None
+    device_id: str  # el device de la Pi (canal 1): su certificado y su topic MQTT
+    maquinas: list[dict] = field(default_factory=list)  # [{canal, device_id, tipo, codigo, nombre}]
+
+    def __post_init__(self) -> None:
+        if not self.maquinas:
+            self.maquinas = [{"canal": 1, "device_id": self.device_id, "tipo": "lavadora"}]
 
 
 class EnrollmentExpirado(Exception):
@@ -60,10 +62,12 @@ def load_identity(data_dir: str) -> Identity | None:
     return Identity(
         empresa_id=data["empresa_id"],
         device_id=data["device_id"],
-        tipo=data.get("tipo") or "lavadora",
-        codigo=data.get("codigo"),
-        nombre=data.get("nombre"),
+        maquinas=data.get("maquinas") or [],
     )
+
+
+def save_maquinas(data_dir: str, identity: Identity) -> None:
+    _paths(data_dir)["identity"].write_text(json.dumps(identity.__dict__))
 
 
 def tls_material(data_dir: str) -> tuple[Path, Path, Path] | None:
@@ -115,7 +119,7 @@ def _save_identity(
     paths["identity"].write_text(json.dumps(identity.__dict__))
 
 
-async def enroll(api_base_url: str, data_dir: str, canal: int, total: int) -> Identity:
+async def enroll(api_base_url: str, data_dir: str) -> Identity:
     """Idempotente: si ya hay una identidad persistida (de un boot previo),
     la devuelve directo sin pasar por el flujo de nuevo."""
     existing = load_identity(data_dir)
@@ -141,7 +145,7 @@ async def enroll(api_base_url: str, data_dir: str, canal: int, total: int) -> Id
         created = resp.json()
         enrollment_id = created["id"]
 
-        display.show_pairing_code(created["codigo"], canal, total)
+        display.show_pairing_code(created["codigo"])
         logger.info("esperando_vinculacion", codigo=created["codigo"], expira_at=created["expira_at"])
 
         while True:
@@ -162,9 +166,16 @@ async def enroll(api_base_url: str, data_dir: str, canal: int, total: int) -> Id
                 identity = Identity(
                     empresa_id=data["empresa_id"],
                     device_id=data["device_id"],
-                    tipo=data.get("tipo") or "lavadora",
-                    codigo=data.get("codigo"),
-                    nombre=data.get("nombre"),
+                    maquinas=data.get("maquinas")
+                    or [
+                        {
+                            "canal": 1,
+                            "device_id": data["device_id"],
+                            "tipo": data.get("tipo") or "lavadora",
+                            "codigo": data.get("codigo"),
+                            "nombre": data.get("nombre"),
+                        }
+                    ],
                 )
                 _save_identity(
                     data_dir,
@@ -186,16 +197,16 @@ async def enroll(api_base_url: str, data_dir: str, canal: int, total: int) -> Id
             logger.debug("esperando_admin", estado=estado)
 
 
-async def enroll_with_retry(api_base_url: str, data_dir: str, canal: int, total: int) -> Identity:
+async def enroll_with_retry(api_base_url: str, data_dir: str) -> Identity:
     """Si el código expira antes de que un admin lo vincule (15 min, ver
     api-core), simplemente se reintenta con un serial/CSR nuevos."""
     while True:
         try:
-            return await enroll(api_base_url, data_dir, canal, total)
+            return await enroll(api_base_url, data_dir)
         except EnrollmentExpirado:
-            logger.warning("codigo_expirado_reintentando", canal=canal)
+            logger.warning("codigo_expirado_reintentando")
         except httpx.HTTPError:
             # Sin red todavía (boot recién encendido) o API caída: esperar
             # y reintentar, sin tumbar el proceso.
-            logger.warning("enrolamiento_sin_red_reintentando", canal=canal, exc_info=True)
+            logger.warning("enrolamiento_sin_red_reintentando", exc_info=True)
             await asyncio.sleep(10)

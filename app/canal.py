@@ -1,12 +1,13 @@
-"""Una máquina (canal de relé) del dispositivo.
+"""Una máquina (canal de relé) de la Pi: canal 1 = el device enrolado,
+canal 2 = la segunda máquina agregada con el "+" del panel.
 
-Cuando api-core publica `sessions/{id}` con estado "pagado", el relé de
-ESTE canal se enciende y queda encendido los minutos del ciclo (spec §3.2);
-al terminar se apaga y el canal vuelve a "idle".
+Cuando llega `sessions/{id}` con estado "pagado" para este canal, su relé
+se enciende y queda encendido los minutos del ciclo (spec §3.2); al
+terminar se apaga y la máquina vuelve a "idle".
 
 Reinicios a mitad de ciclo: no se retoma nada (política operativa: no
 reiniciar con ciclos activos). Al arrancar un ciclo se escribe
-activo.flag; si al iniciar el proceso el archivo sigue ahí, el ciclo se
+activo{canal}.flag; si al iniciar el proceso el archivo sigue ahí, el ciclo se
 cortó: se loguea `ciclo_interrumpido` y se avisa por telemetría para que el
 admin sepa a quién compensar.
 """
@@ -21,7 +22,6 @@ import structlog
 
 from app.actuators import Reles
 from app.config import settings
-from app.enrollment import Identity
 from app.mqtt_client import DeviceMQTTClient
 
 logger = structlog.get_logger()
@@ -31,15 +31,15 @@ class Canal:
     def __init__(
         self,
         numero: int,
-        identidad: Identity,
+        info: dict,
         reles: Reles,
         data_dir: str,
         al_cambiar: Callable[["Canal"], None],
     ) -> None:
         self.numero = numero
-        self.identidad = identidad
+        self.info = info  # device_id, tipo, codigo, nombre
         self._reles = reles
-        self._flag = Path(data_dir) / "activo.flag"
+        self._flag = Path(data_dir) / f"activo{numero}.flag"
         self._al_cambiar = al_cambiar
         self.mqtt: DeviceMQTTClient | None = None
         self.online = False
@@ -54,6 +54,14 @@ class Canal:
         self._interrumpido = self._leer_flag()
 
     # ------------------------------------------------------------ estado
+    @property
+    def tipo(self) -> str:
+        return self.info.get("tipo") or "lavadora"
+
+    @property
+    def nombre(self) -> str:
+        return self.info.get("nombre") or ("Secadora" if self.tipo == "secadora" else "Lavadora")
+
     @property
     def activo(self) -> bool:
         return self.fin_monotonic is not None
@@ -78,14 +86,28 @@ class Canal:
 
     def set_online(self, online: bool) -> None:
         self.online = online
-        if online and self._interrumpido and self.mqtt:
-            self.mqtt.publish_telemetry({"tipo": "ciclo_interrumpido", **self._interrumpido})
+        if online and self._interrumpido:
+            self._telemetria({"tipo": "ciclo_interrumpido", **self._interrumpido})
             self._interrumpido = None
+        if online:
+            self._publicar_estado()
         self._al_cambiar(self)
 
     def _publicar_estado(self) -> None:
         if self.mqtt:
-            self.mqtt.publish_status(self.estado_db())
+            self.mqtt.publish_status(self.estado_db(), canal=self.numero)
+
+    def _telemetria(self, data: dict) -> None:
+        if self.mqtt:
+            self.mqtt.publish_telemetry(
+                {**data, "canal": self.numero, "device_id": self.info.get("device_id")}
+            )
+
+    def detener(self) -> None:
+        """La máquina se quitó desde el panel: cortar el ciclo si lo hay."""
+        if self._tarea and not self._tarea.done():
+            self._tarea.cancel()
+        self._reles.apagar(self.numero)
 
     # ------------------------------------------------------------ mensajes
     async def manejar(self, sufijo: str, data: dict) -> None:
@@ -93,9 +115,6 @@ class Canal:
             await self._sesion(sufijo.split("/", 1)[1], data)
         elif sufijo == "commands":
             accion = data.get("accion")
-            if accion == "config":
-                self._actualizar_config(data)
-                return
             if accion not in ("activar", "desactivar"):
                 logger.warning("comando_desconocido", canal=self.numero, accion=accion)
                 return
@@ -106,22 +125,6 @@ class Canal:
             self.licencia_activa = data.get("estado") == "activo"
             self._publicar_estado()
             self._al_cambiar(self)
-
-    def _actualizar_config(self, data: dict) -> None:
-        """Tipo/código/nombre cambiados desde el panel: se guardan en
-        identity.json y se redibuja la pantalla."""
-        if data.get("tipo") in ("lavadora", "secadora"):
-            self.identidad.tipo = data["tipo"]
-        for campo in ("codigo", "nombre"):
-            if data.get(campo):
-                setattr(self.identidad, campo, data[campo])
-        try:
-            archivo = self._flag.parent / "identity.json"
-            archivo.write_text(json.dumps(self.identidad.__dict__))
-        except OSError:
-            logger.warning("no_se_pudo_guardar_config", canal=self.numero)
-        logger.info("config_actualizada", canal=self.numero, tipo=self.identidad.tipo)
-        self._al_cambiar(self)
 
     async def _sesion(self, session_id: str, data: dict) -> None:
         if data.get("estado") not in ("pagado", "paid"):
@@ -134,8 +137,7 @@ class Canal:
             # No debería pasar (la API no cobra una máquina ocupada). Queda
             # registrado para que el admin devuelva el saldo.
             logger.error("sesion_con_maquina_ocupada", canal=self.numero, session_id=session_id)
-            if self.mqtt:
-                self.mqtt.publish_telemetry({"tipo": "sesion_rechazada_ocupada", "session_id": session_id})
+            self._telemetria({"tipo": "sesion_rechazada_ocupada", "session_id": session_id})
             return
         if self.fuera_de_servicio:
             # Ya se cobró: se respeta el pago aunque la máquina figure fuera
@@ -168,10 +170,7 @@ class Canal:
         self._session_id = None
         self._flag.unlink(missing_ok=True)
         logger.info("ciclo_terminado", canal=self.numero, session_id=session_id)
-        if self.mqtt:
-            self.mqtt.publish_telemetry(
-                {"tipo": "ciclo_terminado", "session_id": session_id, "minutos": minutos}
-            )
+        self._telemetria({"tipo": "ciclo_terminado", "session_id": session_id, "minutos": minutos})
         self._publicar_estado()
         self._al_cambiar(self)
 

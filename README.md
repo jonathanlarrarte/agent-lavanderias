@@ -3,16 +3,18 @@
 Firmware para la Raspberry Pi Zero 2W que controla **1 o 2 máquinas** (lavadora/secadora) de una lavandería SpinPay.
 
 ## Cómo funciona
-- Cada máquina es un **canal**: un relé y, si hay 2 máquinas, un botón.
+- Se vincula **un solo dispositivo** (un código). Es la máquina del **canal 1**. Si la Pi también controla otra máquina, se agrega en el panel con el botón **"+"** del dispositivo: queda como **canal 2**, sin otro código.
+- Cada canal es un relé y un botón: canal 1 → relé IN1 y botón 1, canal 2 → relé IN2 y botón 2.
 - La pantalla muestra el **QR de la máquina**. El vecino lo escanea, elige el ciclo en la app y paga con su wallet.
 - La API publica el pago por MQTT. El agente **enciende el relé de esa máquina durante todo el ciclo** (ej. 45 min) y luego lo apaga.
-- Con 2 máquinas, el **botón 1 o 2** elige qué máquina se muestra en pantalla. El relé que se enciende es siempre el de la máquina pagada.
+- Con 2 máquinas la pantalla muestra **dos pestañas** abajo (ej. Lavadora / Secadora) y el QR de la elegida. El **botón 1 o 2** cambia de máquina; tras 90 s vuelve a la 1. El relé que se enciende es siempre el de la máquina pagada.
+- Cada máquina tiene sus **ciclos** (ej. lavado 30 min, lavado 60 min, secado 15 min), que el admin crea en el panel. El vecino elige uno y la wallet descuenta su precio.
 - Los estados de cada máquina (libre, en uso, sin conexión) llegan al panel y a la app en tiempo real.
 
 ## Pines (vista física, pantalla montada)
 | Función | Pin | GPIO |
 |---|---|---|
-| Relé VCC / GND | 2 / 34 | 5V / GND |
+| Relé VCC / GND | 4 (o 2) / 34 | 5V / GND |
 | Relé canal 1 (IN1) | 37 | GPIO26 |
 | Relé canal 2 (IN2) | 31 | GPIO6 |
 | Botón máquina 1 | 32 | GPIO12 |
@@ -26,28 +28,27 @@ apt-get install -y git
 git clone https://github.com/jonathanlarrarte/agent-lavanderias.git /opt/spinpay-agent
 cd /opt/spinpay-agent
 ./scripts/limpiar-agente-viejo.sh        # solo si tenía el agente anterior
-./scripts/bootstrap-pi.sh --canales 2 --aligerar
+./scripts/bootstrap-pi.sh --aligerar
 ```
-- `--canales 1|2`: cantidad de máquinas.
 - `--aligerar`: desactiva bluetooth, impresoras y tareas apt diarias, y limita los logs a 30 MB.
 - `--portal`: instala el portal de WiFi (hotspot `SpinPay-Setup-…`), útil si el equipo se lleva a un sitio sin WiFi configurado.
 
-Al arrancar, la pantalla muestra un **código de 6 dígitos por máquina**. En el panel: **Dispositivos → Vincular**, con el código, el tipo (lavadora/secadora) y el nombre. Con 2 máquinas aparecen dos códigos seguidos (máquina 1 y máquina 2).
+Al arrancar, la pantalla muestra **un código de 6 dígitos**. En el panel: **Dispositivos → Vincular**, con el código, el tipo (lavadora/secadora) y el nombre de la máquina 1. Para la segunda máquina: botón **"+"** en la tarjeta del dispositivo → tipo y nombre. La Pi la recibe al instante por MQTT (no hace falta reiniciar). Luego se crean los ciclos de cada máquina.
 
 ## Operación
 - Logs: `journalctl -u spinpay-agent -f`
 - Reiniciar: `systemctl restart spinpay-agent`. **No reiniciar con un ciclo en curso**, porque el relé se apaga. Si pasa igual (corte de luz), al volver el agente registra `ciclo_interrumpido` con la sesión y los minutos que faltaban, para que el admin devuelva el saldo.
 - Actualizar (sin ciclos en curso): `cd /opt/spinpay-agent && git pull && uv sync -q --no-dev && systemctl restart spinpay-agent`
-- Volver a enrolar una máquina: `systemctl stop spinpay-agent && rm -rf /var/lib/spinpay-agent/canal2 && systemctl start spinpay-agent`.
+- Volver a enrolar la Pi: `systemctl stop spinpay-agent && rm -f /var/lib/spinpay-agent/identity.json && systemctl start spinpay-agent` (la segunda máquina se borra o agrega desde el panel, no aquí).
 
 ## Consumo
-La pantalla solo se redibuja cuando algo cambia (y cada 15 s durante un ciclo, para la cuenta regresiva). En reposo el agente casi no usa CPU: un latido MQTT cada 30 s por máquina.
+La pantalla solo se redibuja cuando algo cambia (y cada 15 s durante un ciclo, para la cuenta regresiva). En reposo el agente casi no usa CPU: un latido MQTT cada 30 s (uno solo para las dos máquinas).
 
 ## Desarrollo
 ```bash
 docker build -t spinpay-agent .
 docker run --network lavanderias_default -e API_BASE_URL=http://api-core:8000 -e MQTT_HOST=emqx \
-  -e CANALES=2 -e SEGUNDOS_POR_MINUTO=1 -e DEVICE_DATA_DIR=/data spinpay-agent
+  -e SEGUNDOS_POR_MINUTO=1 -e DEVICE_DATA_DIR=/data spinpay-agent
 uv run python scripts/render_preview.py preview/   # pantallas a PNG
 ```
 Sin `DISPLAY_DRIVER=ili9341` ni `ACTUATOR_DRIVER=gpio`, pantalla y relés se imprimen en consola.
