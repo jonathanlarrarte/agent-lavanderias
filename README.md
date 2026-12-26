@@ -45,6 +45,9 @@ Al arrancar, la pantalla muestra **un código de 6 dígitos**. En el panel: **Di
 - Actualizar (sin ciclos en curso): `cd /opt/spinpay-agent && git pull && uv sync -q --no-dev && systemctl restart spinpay-agent`
 - Volver a enrolar la Pi: `systemctl stop spinpay-agent && rm -f /var/lib/spinpay-agent/identity.json && systemctl start spinpay-agent` (la segunda máquina se borra o agrega desde el panel, no aquí).
 
+## Girar la pantalla
+Si la pantalla quedó al revés: `sed -i '/^DISPLAY_ROTATION=/d' /opt/spinpay-agent/.env && echo DISPLAY_ROTATION=180 >> /opt/spinpay-agent/.env && systemctl restart spinpay-agent` (vuelve con `0`). El instalador conserva este valor.
+
 ## Consumo
 La pantalla solo se redibuja cuando algo cambia (y cada 15 s durante un ciclo, para la cuenta regresiva). En reposo el agente casi no usa CPU: un latido MQTT cada 30 s (uno solo para las dos máquinas).
 

@@ -69,6 +69,8 @@ uv sync -q --no-dev --python 3.12 "${EXTRAS[@]}"
 
 echo "==> Configuración (.env)..."
 mkdir -p "$DATA_DIR"; chmod 700 "$DATA_DIR"
+# Se conserva la rotación de pantalla si ya estaba puesta (0 o 180).
+ROTACION=$(sed -n 's/^DISPLAY_ROTATION=//p' .env 2>/dev/null | head -1)
 cat > .env <<ENV
 DISPLAY_DRIVER=ili9341
 ACTUATOR_DRIVER=gpio
@@ -76,6 +78,7 @@ API_BASE_URL=https://$API_HOST
 APP_WEB_BASE_URL=https://$APP_HOST
 MQTT_HOST=$MQTT_HOST
 DEVICE_DATA_DIR=$DATA_DIR
+DISPLAY_ROTATION=${ROTACION:-0}
 ENV
 echo "    datos en $DATA_DIR"
 
