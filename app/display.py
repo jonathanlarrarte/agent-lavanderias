@@ -241,6 +241,22 @@ async def run_render_loop() -> None:
 # --------------------------------------------------------------- dibujo
 
 
+def _partir(draw, texto: str, font, max_w: int) -> list[str]:
+    """Parte `texto` en líneas que entran en `max_w` píxeles."""
+    lineas: list[str] = []
+    actual = ""
+    for palabra in texto.split():
+        prueba = f"{actual} {palabra}".strip()
+        if draw.textbbox((0, 0), prueba, font=font)[2] <= max_w or not actual:
+            actual = prueba
+        else:
+            lineas.append(actual)
+            actual = palabra
+    if actual:
+        lineas.append(actual)
+    return lineas
+
+
 def _centrado(draw, texto: str, y: int, ancho: int, font, fill=BLANCO) -> None:
     w = draw.textbbox((0, 0), texto, font=font)[2]
     draw.text(((ancho - w) // 2, y), texto, font=font, fill=fill)
@@ -466,15 +482,17 @@ def show_error(mensaje: str) -> None:
     def content(base, draw, ancho, alto):
         _barra_superior(draw, ancho)
         _centrado(draw, "Error", 120, ancho, _font(18), ROJO)
-        _centrado(draw, mensaje[:36], 150, ancho, _font(12, False), BLANCO)
+        for k, linea in enumerate(_partir(draw, mensaje, _font(12, False), ancho - 24)[:5]):
+            _centrado(draw, linea, 150 + k * 18, ancho, _font(12, False), BLANCO)
 
     _render(content)
 
 
-def show_wifi_setup(ssid: str, password: str, ip: str) -> None:
-    """Pantalla del portal de WiFi (app/wifi_portal, proceso aparte)."""
+def show_wifi_setup(ssid: str, password: str, ip: str, aviso: str | None = None) -> None:
+    """Pantalla del portal de WiFi (app/wifi_portal, proceso aparte). `aviso`:
+    por qué falló el último intento (ej. clave incorrecta), en rojo."""
     if not _hardware_ok:
-        print(f"[pantalla] CONFIGURAR WIFI — red: {ssid} / contraseña: {password} / http://{ip}")
+        print(f"[pantalla] CONFIGURAR WIFI — red: {ssid} / contraseña: {password} / http://{ip}" + (f" — AVISO: {aviso}" if aviso else ""))
         return
 
     def content(base, draw, ancho, alto):
@@ -483,6 +501,9 @@ def show_wifi_setup(ssid: str, password: str, ip: str) -> None:
         _centrado(draw, "Conéctate a la red:", 96, ancho, _font(12, False), TEXTO_SUAVE)
         _centrado(draw, ssid, 116, ancho, _font(17), CIAN)
         _centrado(draw, f"Contraseña: {password}", 146, ancho, _font(12), BLANCO)
+        if aviso:
+            for k, linea in enumerate(_partir(draw, aviso, _font(11, False), ancho - 24)[:4]):
+                _centrado(draw, linea, 176 + k * 16, ancho, _font(11, False), CORAL)
         _centrado(draw, "Luego abre en el navegador:", alto - 70, ancho, _font(11, False), TEXTO_SUAVE)
         _centrado(draw, f"http://{ip}", alto - 50, ancho, _font(15), BLANCO)
 

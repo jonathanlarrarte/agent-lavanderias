@@ -9,6 +9,7 @@ que no se podía asumir de la doc era la IP que terminaba usando (ver
 get_hotspot_ip())."""
 
 import subprocess
+import time
 
 import structlog
 
@@ -26,8 +27,13 @@ AP_CONNECTION_NAME = "spinpay-setup"
 FALLBACK_AP_IP = "10.42.0.1"
 
 
-def _run(*args: str, check: bool = True) -> subprocess.CompletedProcess:
-    return subprocess.run(["nmcli", *args], capture_output=True, text=True, check=check, timeout=30)
+def _run(*args: str, check: bool = True, timeout: int = 30) -> subprocess.CompletedProcess:
+    return subprocess.run(["nmcli", *args], capture_output=True, text=True, check=check, timeout=timeout)
+
+
+# Última lista de redes vista ANTES de prender el hotspot: con wlan0 en modo
+# AP el chip del Zero 2W no escanea, y el formulario quedaría sin opciones.
+_redes_cache: list[str] = []
 
 
 def is_connected() -> bool:
@@ -44,20 +50,35 @@ def is_connected() -> bool:
 
 
 def scan_networks() -> list[str]:
-    """SSIDs visibles ahora mismo, para el <select> del portal. Nunca tira
-    excepción — sin nmcli o sin resultados, devuelve lista vacía y el
-    formulario igual permite escribir el SSID a mano."""
+    """SSIDs visibles, para el <select> del portal. Nunca tira excepción.
+    En modo hotspot el escaneo suele volver vacío: entonces se devuelve la
+    lista guardada antes de prenderlo (el SSID igual se puede escribir)."""
+    global _redes_cache
     try:
         _run("device", "wifi", "rescan", check=False)
         result = _run("-t", "-f", "SSID", "device", "wifi", "list", check=False)
     except (subprocess.TimeoutExpired, FileNotFoundError):
-        return []
-    if result.returncode != 0:
-        return []
-    return sorted({line for line in result.stdout.splitlines() if line})
+        return list(_redes_cache)
+    redes = sorted({line for line in result.stdout.splitlines() if line}) if result.returncode == 0 else []
+    if redes:
+        _redes_cache = redes
+    return redes or list(_redes_cache)
+
+
+def _perfiles_wifi() -> set[str]:
+    try:
+        result = _run("-t", "-f", "NAME,TYPE", "connection", "show", check=False)
+    except (subprocess.TimeoutExpired, FileNotFoundError):
+        return set()
+    return {
+        linea.rsplit(":", 1)[0]
+        for linea in result.stdout.splitlines()
+        if linea.endswith(":802-11-wireless") or linea.endswith(":wifi")
+    }
 
 
 def start_hotspot(ssid: str, password: str) -> bool:
+    scan_networks()  # guarda la lista antes de pasar a modo AP
     try:
         result = _run(
             "device",
@@ -105,16 +126,30 @@ def stop_hotspot() -> None:
 
 
 def connect(ssid: str, password: str) -> tuple[bool, str]:
-    """Intenta conectarse a `ssid`. Devuelve (ok, detalle) — detalle es el
-    stderr/stdout de nmcli, se muestra en el portal si falla."""
-    args = ["device", "wifi", "connect", ssid]
+    """Intenta conectarse a `ssid`. Devuelve (ok, detalle de nmcli).
+
+    Primero baja el hotspot y vuelve a escanear (en modo AP la red elegida
+    puede no figurar y nmcli contesta "No network with SSID"). Si el SSID no
+    aparece, se intenta como red oculta. Si falla, borra el perfil que este
+    intento creó, para que NetworkManager no siga probando una clave mala."""
+    antes = _perfiles_wifi()
+    stop_hotspot()
+    time.sleep(3)
+    visibles = scan_networks()
+    args = ["--wait", "45", "device", "wifi", "connect", ssid]
     if password:
         args += ["password", password]
+    if ssid not in visibles:
+        args += ["hidden", "yes"]
     try:
-        result = _run(*args, check=False)
+        result = _run(*args, check=False, timeout=60)
     except subprocess.TimeoutExpired:
-        return False, "Tiempo de espera agotado intentando conectar."
+        result = None
     except FileNotFoundError:
         return False, "nmcli no está disponible en este sistema."
-    detail = (result.stdout + result.stderr).strip()
-    return result.returncode == 0, detail
+    ok = result is not None and result.returncode == 0
+    if not ok and ssid not in antes:
+        _run("connection", "delete", "id", ssid, check=False)
+    if result is None:
+        return False, "Tiempo de espera agotado intentando conectar."
+    return ok, (result.stdout + result.stderr).strip()

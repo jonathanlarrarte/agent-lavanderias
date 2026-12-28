@@ -26,6 +26,7 @@ dispositivo (display.show_error si falla; si funciona, wifi-portal
 termina solo y arranca spinpay-agent, que muestra su propia pantalla)."""
 
 import asyncio
+import html
 
 import structlog
 from fastapi import FastAPI, Form, Request
@@ -71,8 +72,12 @@ _STYLE = """
 
 
 def _page(networks: list[str], error: str | None = None) -> str:
-    options = "".join(f'<option value="{ssid}">{ssid}</option>' for ssid in networks)
-    error_html = f'<p class="error">{error}</p>' if error else ""
+    # Escapado: el nombre de una red vecina lo elige cualquiera y no puede
+    # inyectar HTML/JS en el formulario.
+    options = "".join(
+        f'<option value="{html.escape(ssid, quote=True)}">{html.escape(ssid)}</option>' for ssid in networks
+    )
+    error_html = f'<p class="error">{html.escape(error)}</p>' if error else ""
     return f"""<!doctype html>
 <html lang="es"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
@@ -80,7 +85,7 @@ def _page(networks: list[str], error: str | None = None) -> str:
 <body><div class="card">
   <div class="brand"><div class="logo"></div><b>SpinPay</b></div>
   <h1>Conectar el dispositivo</h1>
-  <p class="sub">Elegí la red WiFi del local (o escribí el nombre) e ingresá la contraseña.</p>
+  <p class="sub">Elige la red WiFi del local (o escribe el nombre) y pon la contraseña.</p>
   {error_html}
   <form method="post" action="/connect">
     <label for="ssid_select">Redes visibles</label>
@@ -119,11 +124,16 @@ async def index() -> str:
 @app.post("/connect", response_class=HTMLResponse)
 async def connect(request: Request, ssid: str = Form(...), password: str = Form("")) -> HTMLResponse:
     async def _attempt() -> None:
-        # Medio segundo para darle a esta respuesta una chance de empezar a
-        # salir por el hotspot antes de que nmcli lo tire abajo al asociarse
-        # a la red de destino — no hay forma de garantizar que el celular
-        # la reciba completa, ver docstring del módulo.
+        # Medio segundo para que esta respuesta alcance a salir por el
+        # hotspot antes de que nm.connect lo baje (ver docstring del módulo).
         await asyncio.sleep(0.5)
+        try:
+            from app import display
+
+            display.show_inicio(f"Conectando a {ssid}…")
+            display.push_once()
+        except Exception:
+            logger.warning("no_se_pudo_mostrar_pantalla", exc_info=True)
         ok, detail = await asyncio.to_thread(nm.connect, ssid, password)
         if ok:
             logger.info("conexion_real_exitosa", ssid=ssid)
@@ -132,16 +142,27 @@ async def connect(request: Request, ssid: str = Form(...), password: str = Form(
             if server is not None:
                 server.should_exit = True
             return
-        # El detalle de nmcli (por qué falló de verdad — psk inválida, timeout,
-        # red no encontrada, etc.) antes solo se mandaba a la pantalla; si esa
-        # llamada fallaba o la pantalla no se actualizaba (ver push_once), el
-        # motivo real se perdía para siempre. Ahora queda en journalctl pase
-        # lo que pase con la pantalla.
+        # Falló (clave mala, red fuera de alcance…): el hotspot se bajó para
+        # intentar, así que se vuelve a prender YA para que la persona pueda
+        # reintentar, y la pantalla dice por qué falló.
         logger.warning("conexion_real_fallo", ssid=ssid, detail=detail)
+        ap = getattr(request.app.state, "ap", None)
+        ip = nm.FALLBACK_AP_IP
+        if ap is not None:
+            await asyncio.to_thread(nm.start_hotspot, ap[0], ap[1])
+            ip = await asyncio.to_thread(nm.get_hotspot_ip)
+        import time
+
+        request.app.state.ultimo_uso = time.monotonic()
+        clave_mala = any(t in (detail or "").lower() for t in ("secrets", "password", "psk", "802-11-wireless-security"))
+        motivo = "la contraseña no es correcta" if clave_mala else "no se encontró la red o no respondió"
         try:
             from app import display
 
-            display.show_error(f'No se pudo conectar a "{ssid}" — {detail or "revisá la contraseña"}')
+            if ap is not None:
+                display.show_wifi_setup(ap[0], ap[1], ip, aviso=f'No se pudo conectar a "{ssid}": {motivo}. Conéctate de nuevo y reintenta.')
+            else:
+                display.show_error(f'No se pudo conectar a "{ssid}": {motivo}.')
             display.push_once()
         except Exception:
             logger.warning("no_se_pudo_mostrar_pantalla_de_error", exc_info=True)

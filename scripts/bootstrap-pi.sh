@@ -124,10 +124,29 @@ ExecStart=$DIR/.venv/bin/python -m app.wifi_portal
 [Install]
 WantedBy=multi-user.target
 UNIT
-  systemctl enable -q spinpay-wifi.service
+  # Vigía: si después de arrancar se pierde el WiFi por más de 3 min (y no
+  # hay ciclo en curso), vuelve a prender el hotspot sin reiniciar la Pi.
+  cat > /etc/systemd/system/spinpay-wifi-vigia.service <<UNIT
+[Unit]
+Description=SpinPay - vigía del WiFi (prende el hotspot si se pierde la red)
+After=spinpay-wifi.service spinpay-agent.service NetworkManager.service
+
+[Service]
+Type=simple
+WorkingDirectory=$DIR
+ExecStart=$DIR/.venv/bin/python -m app.wifi_portal --vigia
+Environment=PYTHONUNBUFFERED=1
+Restart=always
+RestartSec=30
+Nice=10
+
+[Install]
+WantedBy=multi-user.target
+UNIT
+  systemctl enable -q spinpay-wifi.service spinpay-wifi-vigia.service
 else
-  systemctl disable -q spinpay-wifi.service 2>/dev/null || true
-  rm -f /etc/systemd/system/spinpay-wifi.service
+  systemctl disable -q --now spinpay-wifi.service spinpay-wifi-vigia.service 2>/dev/null || true
+  rm -f /etc/systemd/system/spinpay-wifi.service /etc/systemd/system/spinpay-wifi-vigia.service
 fi
 systemctl daemon-reload
 systemctl enable -q spinpay-agent.service
@@ -152,6 +171,7 @@ if [[ $REINICIAR -eq 1 ]]; then
   echo "Listo. Reinicia para activar SPI:  sudo reboot"
 else
   systemctl restart spinpay-agent.service
+  [[ $PORTAL -eq 1 ]] && systemctl restart spinpay-wifi-vigia.service
   echo "Listo. Agente corriendo. Ver la pantalla y los logs con:"
 fi
 echo "  journalctl -u spinpay-agent -f"
