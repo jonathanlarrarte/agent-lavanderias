@@ -141,6 +141,7 @@ class Pi:
             codigo=c.info.get("codigo"),
             url=f"{settings.app_web_base_url}/m/{c.info.get('device_id')}",
             pestanas=pestanas,
+            sede=c.info.get("sede"),
         )
         d = self.canales.get(self._destacada) if self._destacada else None
         if len(maquinas) > 1 and d is not None and d.activo and d.fin_monotonic:

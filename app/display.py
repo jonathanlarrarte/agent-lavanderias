@@ -377,6 +377,7 @@ class Vista:
     codigo: str | None
     url: str
     pestanas: list[Pestana] = field(default_factory=list)
+    sede: str | None = None  # ej. "Sede 2": va en el subtítulo
 
 
 def show_maquina(v: Vista) -> None:
@@ -389,9 +390,11 @@ def show_maquina(v: Vista) -> None:
     def content(base, draw, ancho, alto):
         _barra_superior(draw, ancho)
         if len(v.pestanas) > 1:
-            _cabecera_maquina(draw, ancho, v.tipo, "Lavar o secar", "Escanea, elige y paga en la app")
+            sub = f"{v.sede} · escanea, elige y paga" if v.sede else "Escanea, elige y paga en la app"
+            _cabecera_maquina(draw, ancho, v.tipo, "Lavar o secar", _recortar(draw, sub, _font(11, False), ancho - 64))
         else:
-            _cabecera_maquina(draw, ancho, v.tipo, v.nombre, "Escanea y paga desde la app")
+            sub = f"{v.sede} · escanea y paga en la app" if v.sede else "Escanea y paga desde la app"
+            _cabecera_maquina(draw, ancho, v.tipo, v.nombre, _recortar(draw, sub, _font(11, False), ancho - 64))
         abajo = ALTO_PESTANAS + 8 if len(v.pestanas) > 1 else 30
         lado = min(ancho - 64, alto - 92 - abajo - 22)
         x, y = (ancho - lado) // 2, 92

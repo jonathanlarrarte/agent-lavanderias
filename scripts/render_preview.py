@@ -31,7 +31,7 @@ pantallas = {
         display.Vista(1, "lavadora", "Lavadora Torre 1", "LV-0001", url)
     ),
     "2-dos-maquinas": lambda: display.show_maquina(
-        display.Vista(1, "lavadora", "Lavadora Torre 1", "LV-0001", url, [p1, p2])
+        display.Vista(1, "lavadora", "Lavadora Torre 1", "LV-0001", url, [p1, p2], sede="Sede 2")
     ),
     "3-dos-secadora-en-uso": lambda: display.show_maquina(
         display.Vista(1, "lavadora", "Lavadora Torre 1", "LV-0001", url, [p1, p2_uso])
