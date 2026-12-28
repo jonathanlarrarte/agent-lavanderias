@@ -58,6 +58,12 @@ if ! grep -q "^dtparam=spi=on" "$CONFIG"; then
   echo "dtparam=spi=on" >> "$CONFIG"; REINICIAR=1
   echo "    SPI habilitado (requiere reiniciar)."
 fi
+# El agente maneja el CS de la pantalla (CE0/GPIO8) como GPIO propio: el
+# kernel no debe reservarlo, si no la pantalla queda en blanco ("GPIO busy").
+if ! grep -q "^dtoverlay=spi0-0cs" "$CONFIG"; then
+  echo "dtoverlay=spi0-0cs" >> "$CONFIG"; REINICIAR=1
+  echo "    CS de la pantalla liberado (dtoverlay=spi0-0cs, requiere reiniciar)."
+fi
 if grep -q "^dtoverlay=tft9341" "$CONFIG"; then
   echo "    AVISO: $CONFIG tiene dtoverlay=tft9341 (driver de kernel de la pantalla)."
   echo "    Choca con este agente: coméntalo y reinicia."
